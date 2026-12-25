@@ -1,0 +1,49 @@
+name: Build Windows app
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Restore app icon
+        shell: pwsh
+        run: '[IO.File]::WriteAllBytes("src-tauri/icons/icon.png", [Convert]::FromBase64String((Get-Content "src-tauri/icons/icon.png.b64" -Raw)))'
+      - name: Generate app icons
+        run: npm install -g @tauri-apps/cli@^2; tauri icon src-tauri/icons/icon.png
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: .
+          tagName: v__VERSION__
+          releaseName: "도화가 CLEANER v__VERSION__"
+          releaseDraft: false
+          prerelease: false
+      - name: Add portable exe and checksums to release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = (Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
+          $tag = "v$version"
+          $portable = "dohwa-cleaner-$tag-portable.exe"
+          Copy-Item "src-tauri/target/release/dohwa-cleaner.exe" $portable
+          $files = @($portable)
+          $installer = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" |
+            Select-Object -First 1
+          if ($installer) { $files += $installer.FullName }
+          $lines = foreach ($file in $files) {
+            $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+            "$hash  $(Split-Path $file -Leaf)"
+          }
+          $lines | Set-Content "SHA256SUMS.txt" -Encoding ascii
+          gh release upload $tag $portable "SHA256SUMS.txt" --clobber
