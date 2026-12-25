@@ -79,6 +79,7 @@
   .status{font-size:13px;font-weight:700;text-align:right;white-space:nowrap}
   .status.waiting{color:var(--muted)} .status.running{color:var(--warn)}
   .status.done{color:var(--ok)} .status.failed{color:var(--bad)} .status.cancelled{color:var(--muted)}
+  .status-msg{font-size:11px;color:var(--bad);margin-top:2px;max-width:220px;margin-left:auto;line-height:1.35}
 
   .btn{border:1px solid var(--border);background:var(--surface);color:var(--text);
     border-radius:11px;padding:10px 18px;font-weight:700}
@@ -516,7 +517,9 @@ function statusHtml(p) {
   const label = { waiting: t("stWaiting"), running: t("stRunning"), done: t("stDone"),
     failed: t("stFailed"), cancelled: t("stCancelled") }[st.state] || "";
   const icon = { waiting: "⏳", running: "🔄", done: "✅", failed: "❌", cancelled: "⏸️" }[st.state] || "";
-  return `<span class="status ${st.state}" title="${esc(st.message || "")}">${icon} ${label}</span>`;
+  const msg = st.state === "failed" && st.message
+    ? `<div class="status-msg">${esc(st.message)}</div>` : "";
+  return `<span class="status ${st.state}" title="${esc(st.message || "")}">${icon} ${label}</span>${msg}`;
 }
 
 function renderPrograms() {

@@ -1345,43 +1345,12 @@ fn parse_command(cmd: &str) -> (String, Vec<String>) {
     (expand_env(&exe), split_args(rest))
 }
 
+
+/// 삭제 명령 하나를 실행하고 종료 코드를 돌려준다.
+/// 관리자 권한이 필요해 실행 자체가 막히면(740) 권한 상승으로 한 번 더 시도한다.
 #[cfg(windows)]
-fn uninstall_program_impl(id: &str, quiet: bool) -> Result<UninstallResult, String> {
-    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-    use winreg::RegKey;
-
-    // 프론트가 준 명령을 믿지 않고 레지스트리에서 다시 조회한다.
-    let (hive_name, path) = parse_program_id(id)?;
-    let hive = if hive_name == "HKLM" {
-        RegKey::predef(HKEY_LOCAL_MACHINE)
-    } else {
-        RegKey::predef(HKEY_CURRENT_USER)
-    };
-    let key = hive
-        .open_subkey(path)
-        .map_err(|_| "이미 삭제됐거나 찾을 수 없는 프로그램이에요.".to_string())?;
-    let uninstall_string: String = key
-        .get_value::<String, _>("UninstallString")
-        .unwrap_or_default();
-    let quiet_string: String = key
-        .get_value::<String, _>("QuietUninstallString")
-        .unwrap_or_default();
-    drop(key);
-
-    let mut note = String::new();
-    let command = if quiet && !quiet_string.trim().is_empty() {
-        quiet_string.trim().to_string()
-    } else {
-        if quiet {
-            note = "조용한 삭제를 지원하지 않아 일반 삭제로 실행했어요. ".to_string();
-        }
-        uninstall_string.trim().to_string()
-    };
-    if command.is_empty() {
-        return Err("삭제 명령이 등록되지 않은 프로그램이에요.".into());
-    }
-
-    let (exe, mut args) = parse_command(&command);
+fn run_uninstall_command(command: &str, quiet: bool) -> Result<Option<i32>, String> {
+    let (exe, mut args) = parse_command(command);
     let exe_name = Path::new(&exe)
         .file_name()
         .map(|n| n.to_string_lossy().to_lowercase())
@@ -1411,11 +1380,98 @@ fn uninstall_program_impl(id: &str, quiet: bool) -> Result<UninstallResult, Stri
     }
 
     // 제거 프로그램 창이 보여야 하므로 CREATE_NO_WINDOW를 쓰지 않는다.
-    let status = std::process::Command::new(&exe)
-        .args(&args)
-        .status()
-        .map_err(|e| format!("삭제 프로그램 실행 실패: {e}"))?;
-    let exit_code = status.code();
+    match std::process::Command::new(&exe).args(&args).status() {
+        Ok(status) => Ok(status.code()),
+        Err(e) if e.raw_os_error() == Some(740) => {
+            // 관리자 권한 필요: 권한 상승(UAC)으로 다시 실행한다.
+            let esc = |v: &str| v.replace('\'', "''");
+            let arg_list = args
+                .iter()
+                .map(|a| format!("'{}'", esc(a)))
+                .collect::<Vec<_>>()
+                .join(",");
+            let script = if arg_list.is_empty() {
+                format!(
+                    "$p = Start-Process -FilePath '{}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
+                    esc(&exe)
+                )
+            } else {
+                format!(
+                    "$p = Start-Process -FilePath '{}' -ArgumentList {} -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
+                    esc(&exe),
+                    arg_list
+                )
+            };
+            let status = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-Command", &script])
+                .status()
+                .map_err(|e| format!("삭제 프로그램 실행 실패: {e}"))?;
+            Ok(status.code())
+        }
+        Err(e) => Err(format!("삭제 프로그램 실행 실패: {e}")),
+    }
+}
+
+#[cfg(windows)]
+fn uninstall_program_impl(id: &str, quiet: bool) -> Result<UninstallResult, String> {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    use winreg::RegKey;
+
+    // 프론트가 준 명령을 믿지 않고 레지스트리에서 다시 조회한다.
+    let (hive_name, path) = parse_program_id(id)?;
+    let hive = if hive_name == "HKLM" {
+        RegKey::predef(HKEY_LOCAL_MACHINE)
+    } else {
+        RegKey::predef(HKEY_CURRENT_USER)
+    };
+    let key = hive
+        .open_subkey(path)
+        .map_err(|_| "이미 삭제됐거나 찾을 수 없는 프로그램이에요.".to_string())?;
+    let uninstall_string: String = key
+        .get_value::<String, _>("UninstallString")
+        .unwrap_or_default();
+    let quiet_string: String = key
+        .get_value::<String, _>("QuietUninstallString")
+        .unwrap_or_default();
+    drop(key);
+
+    let mut note = String::new();
+    let use_quiet = quiet && !quiet_string.trim().is_empty();
+    let command = if use_quiet {
+        quiet_string.trim().to_string()
+    } else {
+        if quiet {
+            note = "조용한 삭제를 지원하지 않아 일반 삭제로 실행했어요. ".to_string();
+        }
+        uninstall_string.trim().to_string()
+    };
+    if command.is_empty() {
+        return Err("삭제 명령이 등록되지 않은 프로그램이에요.".into());
+    }
+
+    let mut exit_code = match run_uninstall_command(&command, quiet) {
+        Ok(code) => code,
+        Err(e) => {
+            // 조용한 삭제 명령 자체가 실행되지 않으면 일반 삭제로 한 번 더 시도한다.
+            if use_quiet && !uninstall_string.trim().is_empty()
+                && uninstall_string.trim() != command
+            {
+                note = "조용한 삭제가 안 돼서 일반 삭제로 다시 실행했어요. ".to_string();
+                run_uninstall_command(uninstall_string.trim(), false)?
+            } else {
+                return Err(e);
+            }
+        }
+    };
+    // 조용한 삭제가 창도 없이 실패하면 일반 삭제(창 표시)로 한 번 더 시도한다.
+    if use_quiet
+        && !matches!(exit_code, Some(0) | Some(3010) | Some(1641))
+        && !uninstall_string.trim().is_empty()
+        && uninstall_string.trim() != command
+    {
+        note = "조용한 삭제가 안 돼서 일반 삭제로 다시 실행했어요. ".to_string();
+        exit_code = run_uninstall_command(uninstall_string.trim(), false)?;
+    }
 
     // 자식 프로세스로 넘어가는 제거 프로그램은 키가 남아 있을 수 있다 (표시용 확인만).
     let still_registered = hive.open_subkey(path).is_ok();
