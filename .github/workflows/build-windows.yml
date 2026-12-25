@@ -11,8 +11,22 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: write
+      actions: write
     steps:
       - uses: actions/checkout@v4
+      - name: Delete previous release and old build runs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(python -c "import json;print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
+          gh release delete "v$version" --yes --cleanup-tag || true
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=100" \
+            --jq '.workflow_runs[].id' | while read -r run_id; do
+            if [ "$run_id" != "$GITHUB_RUN_ID" ]; then
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" || true
+            fi
+          done
       - uses: dtolnay/rust-toolchain@stable
       - name: Restore app icon
         shell: pwsh
