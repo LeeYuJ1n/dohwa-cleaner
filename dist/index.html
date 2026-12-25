@@ -360,7 +360,11 @@ const I18N = {
     systemTag:"시스템", noRemoveTag:"삭제 불가",
     stWaiting:"대기", stRunning:"삭제 중", stDone:"완료", stFailed:"실패", stCancelled:"취소됨",
     deleting:"삭제 중", confirmDeleteTitle:"프로그램 삭제",
-    confirmDeleteBody:"아래 {n}개 프로그램을 삭제할까요? 각 프로그램의 원래 제거 프로그램이 실행돼요.",
+    confirmDeleteBody:"아래 {n}개 프로그램을 삭제할까요? 각 프로그램의 원래 제거 프로그램이 실행되고, 삭제 후 잔여 항목(확실·보통)도 함께 삭제돼요. 주의 항목은 잔여 항목 메뉴에 남아요.",
+    autoLeftoverScanning:"잔여 항목을 검사하고 삭제하는 중이에요…",
+    autoLeftoverDone:"잔여 항목 {ok}개를 함께 삭제했어요{failNote}{remainNote}.",
+    autoLeftoverFailNote:", {fail}개는 삭제하지 못했어요",
+    autoLeftoverRemainNote:" 주의 항목 {remain}개는 잔여 항목 메뉴에서 확인할 수 있어요",
     confirmDeleteBtn:"{n}개 삭제", restoreCreating:"복원 지점을 만드는 중이에요…",
     restoreFailedProceed:"복원 지점을 만들지 못했지만 바로 삭제를 진행해요.",
     batchDone:"삭제가 끝났어요. 성공 {ok}개, 실패 {fail}개{reboot}",
@@ -416,7 +420,11 @@ const I18N = {
     systemTag:"System", noRemoveTag:"Cannot remove",
     stWaiting:"Waiting", stRunning:"Deleting", stDone:"Done", stFailed:"Failed", stCancelled:"Cancelled",
     deleting:"Deleting", confirmDeleteTitle:"Uninstall programs",
-    confirmDeleteBody:"Delete these {n} programs? Each program's own uninstaller will run.",
+    confirmDeleteBody:"Delete these {n} programs? Each program's own uninstaller will run, and leftovers (certain/likely) will be deleted together. Caution items stay in the Leftovers menu.",
+    autoLeftoverScanning:"Scanning and deleting leftovers…",
+    autoLeftoverDone:"Deleted {ok} leftovers together{failNote}{remainNote}.",
+    autoLeftoverFailNote:", {fail} could not be deleted",
+    autoLeftoverRemainNote:" {remain} caution item(s) remain in the Leftovers menu",
     confirmDeleteBtn:"Delete {n}", restoreCreating:"Creating a restore point…",
     restoreFailedProceed:"Could not create a restore point; proceeding with deletion right away.",
     batchDone:"Finished. {ok} succeeded, {fail} failed{reboot}",
@@ -792,14 +800,64 @@ async function runBatch(programs, useRestorePoint) {
   const reboot = batch.results.some((r) => r.result.reboot_required);
   state.batch = null;
   state.selected.clear();
+
+  // 삭제에 성공한 프로그램의 잔여 항목(확실·보통)을 한 번에 함께 삭제
+  // 주의(low) 항목은 자동 삭제하지 않고 잔여 항목 메뉴에 남김
+  let leftoverMsg = "";
+  const succeeded = batch.results.filter((r) => r.result.success).map((r) => r.program);
+  if (succeeded.length) {
+    $("progressTitle").textContent = t("autoLeftoverScanning");
+    $("progressNote").textContent = "";
+    try {
+      const found = await collectLeftovers(succeeded);
+      const autoItems = found.filter((i) => i.confidence !== "low");
+      const remainItems = found.filter((i) => i.confidence === "low");
+      let deletedCount = 0;
+      let failedItems = [];
+      if (autoItems.length) {
+        const result = await invoke("delete_leftovers", {
+          items: autoItems.map((i) => ({ kind: i.kind, path: i.path })),
+          useTrash: settings.useTrash,
+        });
+        deletedCount = result.deleted.length;
+        const failedPaths = new Set(result.failed.map((f) => f.path.toLowerCase()));
+        failedItems = autoItems.filter((i) => failedPaths.has(i.path.toLowerCase()));
+        invoke("add_history", { entry: {
+          action: "leftovers",
+          target: autoItems.map((i) => i.label).join(", "),
+          result: result.failed.length === 0 ? "성공" : "일부 실패",
+          detail: `프로그램 삭제와 함께 자동 정리: 성공 ${result.deleted.length}개, 실패 ${result.failed.length}개` +
+            (result.failed.length
+              ? " / " + result.failed.map((f) => `${f.path}: ${f.error}`).join(" / ")
+              : ""),
+          backup_dir: result.backup_dir,
+        }}).catch(() => {});
+      }
+      state.leftovers = [...failedItems, ...remainItems];
+      renderLeftovers();
+      leftoverMsg = " " + t("autoLeftoverDone", {
+        ok: deletedCount,
+        failNote: failedItems.length
+          ? t("autoLeftoverFailNote", { fail: failedItems.length }) : "",
+        remainNote: remainItems.length
+          ? t("autoLeftoverRemainNote", { remain: remainItems.length }) : "",
+      });
+    } catch (e) {
+      leftoverMsg = " " + String(e && e.message || e);
+    }
+  }
+
   $("progressWrap").classList.remove("show");
   showBanner("programBanner", fail === 0 ? "ok" : "warn",
-    esc(t("batchDone", { ok, fail, reboot: reboot ? t("rebootNote") : "" })) +
+    esc(t("batchDone", { ok, fail, reboot: reboot ? t("rebootNote") : "" }) + leftoverMsg) +
     `<div class="actions">
-       <button class="btn primary small" id="scanAfterBtn">${t("scanLeftoversBtn")}</button>
+       ${state.leftovers.length
+         ? `<button class="btn primary small" id="scanAfterBtn">${t("navLeftovers")}</button>` : ""}
        <button class="btn small" id="refreshAfterBtn">${t("refreshListBtn")}</button>
      </div>`);
-  $("scanAfterBtn").addEventListener("click", () => scanLeftoversFor(state.lastBatchPrograms));
+  if ($("scanAfterBtn")) {
+    $("scanAfterBtn").addEventListener("click", () => switchView("leftovers"));
+  }
   $("refreshAfterBtn").addEventListener("click", loadPrograms);
   renderPrograms();
 }
@@ -841,6 +899,11 @@ async function scanLeftoversFor(programs) {
   hideBanner("leftoverBanner");
   $("leftoverContent").innerHTML =
     `<div class="empty"><span class="big">🔄</span>${esc(t("scanning"))}</div>`;
+  state.leftovers = await collectLeftovers(programs);
+  renderLeftovers();
+}
+
+async function collectLeftovers(programs) {
   // 프로그램별 검사를 최대 4개까지 병렬로
   const found = [];
   const seen = new Set();
@@ -868,8 +931,7 @@ async function scanLeftoversFor(programs) {
   await Promise.all(Array.from({ length: Math.min(4, programs.length) }, worker));
   const rank = { high: 0, medium: 1, low: 2 };
   found.sort((a, b) => rank[a.confidence] - rank[b.confidence]);
-  state.leftovers = found;
-  renderLeftovers();
+  return found;
 }
 
 function renderLeftovers() {
