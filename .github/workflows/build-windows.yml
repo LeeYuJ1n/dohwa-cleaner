@@ -19,7 +19,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          version=$(python -c "import json;print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
+          version=$(python -c "import json;print(json.load(open('src-tauri/tauri.conf.json',encoding='utf-8'))['version'])")
           gh release delete "v$version" --yes --cleanup-tag || true
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=100" \
             --jq '.workflow_runs[].id' | while read -r run_id; do
