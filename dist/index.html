@@ -118,16 +118,6 @@
   .empty{text-align:center;color:var(--muted);padding:64px 20px;line-height:1.8}
   .empty .big{font-size:42px;display:block;margin-bottom:8px}
 
-  /* 잔여 항목 */
-  .group-title{font-weight:800;margin:20px 0 10px;display:flex;align-items:center;gap:9px}
-  .dot{width:11px;height:11px;border-radius:50%}
-  .dot.high{background:var(--ok)} .dot.medium{background:var(--warn)} .dot.low{background:var(--bad)}
-  .leftover-row{display:grid;grid-template-columns:38px minmax(0,1fr) 92px;gap:10px;align-items:center;
-    padding:12px 16px;border-bottom:1px solid var(--border)}
-  .leftover-row:last-child{border-bottom:0}
-  .leftover-path{font-family:Consolas,monospace;font-size:12.5px;color:var(--muted);
-    word-break:break-all;margin-top:2px}
-  .leftover-reason{font-size:13px;margin-top:3px}
 
   /* 기록 / 설정 */
   .history-row{padding:14px 16px;border-bottom:1px solid var(--border)}
@@ -324,15 +314,13 @@ const invoke = (cmd, args) => {
 // ---------------------------------------------------------------------------
 const I18N = {
   ko: {
-    navPrograms:"프로그램 삭제", navLeftovers:"잔여 항목", navHistory:"기록", navSettings:"설정",
+    navPrograms:"프로그램 삭제", navHistory:"기록", navSettings:"설정",
     sideFoot:"광고·계정·추적 없는 오픈소스 프로그램이에요.",
     programsTitle:"프로그램 삭제",
-    programsSub:"삭제할 프로그램을 골라주세요. 한 번에 최대 50개까지 삭제할 수 있어요.",
+    programsSub:"삭제할 프로그램을 골라주세요. 한 번에 최대 50개까지 삭제할 수 있어요.", programsEmpty:"표시할 프로그램이 없어요.",
     searchPh:"프로그램 이름이나 게시자 검색", filterAll:"전체", filterRecent:"최근 설치 (30일)",
     filterLarge:"큰 용량 (100MB 이상)", sortName:"이름순", sortSize:"크기 큰 순", sortDate:"최근 설치순",
     showSystem:"시스템 항목 표시", refresh:"새로고침", cancel:"취소",
-    leftoversTitle:"잔여 항목",
-    leftoversSub:"삭제 후 남은 폴더·바로가기·레지스트리를 확인하고 정리해요. 주의 항목은 기본으로 선택되지 않아요.",
     historyTitle:"기록", historySub:"삭제와 정리 기록이에요. 레지스트리 백업 폴더도 여기서 열 수 있어요.",
     clearHistory:"기록 지우기", settingsTitle:"설정", settingsSub:"설정은 이 PC에만 저장돼요.",
     setRestore:"삭제 전 복원 지점 만들기",
@@ -359,20 +347,10 @@ const I18N = {
     confirmDeleteBtn:"{n}개 삭제", restoreCreating:"복원 지점을 만드는 중이에요…",
     restoreFailedProceed:"복원 지점을 만들지 못했지만 바로 삭제를 진행해요.",
     batchDone:"삭제가 끝났어요. 성공 {ok}개, 실패 {fail}개{reboot}",
-    rebootNote:", 재부팅이 필요한 항목이 있어요",
-    scanLeftoversBtn:"잔여 항목 검사", refreshListBtn:"목록 새로고침",
-    scanning:"잔여 항목을 검사하는 중이에요…",
-    leftoverEmpty:"검사한 잔여 항목이 없어요.",
-    leftoverEmptySub:"프로그램을 삭제하면 여기서 남은 폴더와 레지스트리를 확인할 수 있어요.",
-    confHigh:"확실", confMedium:"보통", confLow:"주의",
-    kindFolder:"폴더", kindFile:"파일", kindShortcut:"바로가기", kindRegistry:"레지스트리", kindStartup:"시작 프로그램",
-    selectAll:"전체 선택", selectNone:"선택 해제", deleteLeftoversBtn:"선택한 잔여 항목 삭제",
-    confirmLeftoverTitle:"잔여 항목 삭제",
-    confirmLeftoverBody:"{n}개 항목을 삭제할까요? {trash} 레지스트리는 백업한 뒤 삭제해요.",
+    rebootNote:", 재부팅이 필요한 항목이 있어요", refreshListBtn:"목록 새로고침",
     trashNote:"파일과 폴더는 휴지통으로 보내요.", permanentNote:"파일과 폴더는 완전히 삭제돼요.",
-    leftoverDone:"잔여 항목 삭제가 끝났어요. 성공 {ok}개, 실패 {fail}개",
     openBackup:"백업 폴더 열기", historyEmpty:"아직 기록이 없어요.",
-    actUninstall:"프로그램 삭제", actLeftovers:"잔여 항목 정리", actRestore:"복원 지점",
+    actInstall:"프로그램 설치", actUninstall:"프로그램 삭제", actLeftovers:"잔여 항목 정리", actRestore:"복원 지점",
     confirmClearHistory:"기록을 모두 지울까요?", clearBtn:"지우기",
     updateChecking:"확인하는 중이에요…", updateLatest:"최신 빌드예요. (v{v})",
     updateAvailable:"새 빌드가 있어요. 업데이트할 수 있어요.", updateError:"업데이트를 확인하지 못했어요.",
@@ -383,15 +361,13 @@ const I18N = {
     unknownPublisher:"게시자 없음", sizeUnknown:"-",
   },
   en: {
-    navPrograms:"Uninstall", navLeftovers:"Leftovers", navHistory:"History", navSettings:"Settings",
+    navPrograms:"Uninstall", navHistory:"History", navSettings:"Settings",
     sideFoot:"Open source. No ads, accounts, or tracking.",
     programsTitle:"Uninstall programs",
-    programsSub:"Choose programs to remove. You can delete up to 50 at a time.",
+    programsSub:"Choose programs to remove. You can delete up to 50 at a time.", programsEmpty:"No programs to show.",
     searchPh:"Search by name or publisher", filterAll:"All", filterRecent:"Recently installed (30 days)",
     filterLarge:"Large (100 MB+)", sortName:"Name", sortSize:"Largest first", sortDate:"Recently installed",
     showSystem:"Show system items", refresh:"Refresh", cancel:"Cancel",
-    leftoversTitle:"Leftovers",
-    leftoversSub:"Review folders, shortcuts, and registry keys left after uninstalling. Caution items are not selected by default.",
     historyTitle:"History", historySub:"Uninstall and cleanup history. Registry backup folders can be opened here.",
     clearHistory:"Clear history", settingsTitle:"Settings", settingsSub:"Settings are stored only on this PC.",
     setRestore:"Create a restore point before deleting",
@@ -419,20 +395,10 @@ const I18N = {
     confirmDeleteBtn:"Delete {n}", restoreCreating:"Creating a restore point…",
     restoreFailedProceed:"Could not create a restore point; proceeding with deletion right away.",
     batchDone:"Finished. {ok} succeeded, {fail} failed{reboot}",
-    rebootNote:", some items need a reboot",
-    scanLeftoversBtn:"Scan leftovers", refreshListBtn:"Refresh list",
-    scanning:"Scanning for leftovers…",
-    leftoverEmpty:"No leftovers found.",
-    leftoverEmptySub:"After uninstalling programs, remaining folders and registry keys appear here.",
-    confHigh:"Certain", confMedium:"Likely", confLow:"Caution",
-    kindFolder:"Folder", kindFile:"File", kindShortcut:"Shortcut", kindRegistry:"Registry", kindStartup:"Startup",
-    selectAll:"Select all", selectNone:"Select none", deleteLeftoversBtn:"Delete selected leftovers",
-    confirmLeftoverTitle:"Delete leftovers",
-    confirmLeftoverBody:"Delete {n} items? {trash} Registry keys are backed up before deletion.",
+    rebootNote:", some items need a reboot", refreshListBtn:"Refresh list",
     trashNote:"Files and folders go to the Recycle Bin.", permanentNote:"Files and folders are deleted permanently.",
-    leftoverDone:"Leftover cleanup finished. {ok} succeeded, {fail} failed",
     openBackup:"Open backup folder", historyEmpty:"No history yet.",
-    actUninstall:"Uninstall", actLeftovers:"Leftover cleanup", actRestore:"Restore point",
+    actInstall:"Installed", actUninstall:"Uninstall", actLeftovers:"Leftover cleanup", actRestore:"Restore point",
     confirmClearHistory:"Clear all history?", clearBtn:"Clear",
     updateChecking:"Checking…", updateLatest:"You are on the latest build. (v{v})",
     updateAvailable:"A new build is available. You can update now.", updateError:"Could not check for updates.",
@@ -466,9 +432,7 @@ const state = {
   programs: [],
   selected: new Set(),
   status: new Map(),       // id -> {state, message}
-  leftovers: [],
   batch: null,             // 실행 중인 삭제 큐
-  lastBatchPrograms: [],
   updateUrl: null,
   updateVersion: null,
   updating: false,
@@ -567,7 +531,7 @@ function renderPrograms() {
       <span>${t("colDate")}</span><span>${t("colSize")}</span>
       <span style="text-align:right">${t("colStatus")}</span></div>`;
   if (list.length === 0) {
-    html += `<div class="empty"><span class="big">🧹</span>${esc(t("leftoverEmpty"))}</div>`;
+    html += `<div class="empty"><span class="big">🧹</span>${esc(t("programsEmpty"))}</div>`;
   }
   for (const p of list) {
     const checked = state.selected.has(p.id);
@@ -695,7 +659,6 @@ async function runBatch(programs, useRestorePoint) {
     cancelled: false,
   };
   state.batch = batch;
-  state.lastBatchPrograms = programs;
   for (const p of programs) state.status.set(p.id, { state: "waiting", message: "" });
   renderPrograms();
   $("progressWrap").classList.add("show");
@@ -920,7 +883,7 @@ async function loadHistory() {
       card.innerHTML = `<div class="empty"><span class="big">🕘</span>${esc(t("historyEmpty"))}</div>`;
       return;
     }
-    const actionLabel = { uninstall: t("actUninstall"), leftovers: t("actLeftovers"),
+    const actionLabel = { install: t("actInstall"), uninstall: t("actUninstall"), leftovers: t("actLeftovers"),
       restore_point: t("actRestore") };
     card.innerHTML = entries.map((e, i) => {
       const time = new Date(e.timestamp * 1000).toLocaleString(

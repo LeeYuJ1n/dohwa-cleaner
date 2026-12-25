@@ -668,10 +668,13 @@ fn list_programs_impl() -> Result<Vec<Program>, String> {
 }
 
 #[tauri::command]
-async fn list_programs() -> Result<Vec<Program>, String> {
-    tauri::async_runtime::spawn_blocking(list_programs_impl)
+async fn list_programs(app: AppHandle) -> Result<Vec<Program>, String> {
+    let programs = tauri::async_runtime::spawn_blocking(list_programs_impl)
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+    // 새로 설치된 프로그램이 있으면 기록에 남긴다. 실패해도 목록은 그대로 반환.
+    let _ = record_new_installs(&app, &programs);
+    Ok(programs)
 }
 
 // ---------------------------------------------------------------------------
@@ -1111,8 +1114,8 @@ mod win_icon {
         let count = PrivateExtractIconsW(
             wide_path.as_ptr(),
             index,
-            48,
-            48,
+            32,
+            32,
             &mut hicon,
             &mut icon_id,
             1,
@@ -2414,6 +2417,60 @@ fn add_history(app: AppHandle, entry: NewHistoryEntry) -> Result<(), String> {
         entries.drain(0..excess);
     }
     write_history(&app, &entries)
+}
+
+/// 지난번 목록과 비교해 새로 설치된 프로그램을 기록에 남긴다.
+/// known_programs.json이 없으면(첫 실행) 현재 목록을 기준점으로만 저장한다.
+fn record_new_installs(app: &AppHandle, programs: &[Program]) -> Result<(), String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("앱 데이터 폴더를 찾지 못했어요: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("앱 데이터 폴더 생성 실패: {e}"))?;
+    let known_file = dir.join("known_programs.json");
+    let current_ids: Vec<String> = programs.iter().map(|p| p.id.to_lowercase()).collect();
+
+    if known_file.exists() {
+        let text = std::fs::read_to_string(&known_file).unwrap_or_default();
+        let known: HashSet<String> =
+            serde_json::from_str::<Vec<String>>(&text).unwrap_or_default().into_iter().collect();
+        let new_programs: Vec<&Program> = programs
+            .iter()
+            .filter(|p| !p.system && !known.contains(&p.id.to_lowercase()))
+            .collect();
+        if !new_programs.is_empty() {
+            let mut entries = read_history(app)?;
+            for p in new_programs {
+                let mut detail_parts: Vec<String> = Vec::new();
+                if !p.publisher.trim().is_empty() {
+                    detail_parts.push(p.publisher.clone());
+                }
+                if !p.version.trim().is_empty() {
+                    detail_parts.push(format!("버전 {}", p.version));
+                }
+                if !p.install_date.trim().is_empty() {
+                    detail_parts.push(format!("설치일 {}", p.install_date));
+                }
+                entries.push(HistoryEntry {
+                    timestamp: now_secs(),
+                    action: "install".into(),
+                    target: p.name.clone(),
+                    result: "성공".into(),
+                    detail: detail_parts.join(" · "),
+                    backup_dir: None,
+                });
+            }
+            if entries.len() > 500 {
+                let excess = entries.len() - 500;
+                entries.drain(0..excess);
+            }
+            write_history(app, &entries)?;
+        }
+    }
+
+    let text = serde_json::to_string(&current_ids)
+        .map_err(|e| format!("설치 목록 저장 실패: {e}"))?;
+    std::fs::write(&known_file, text).map_err(|e| format!("설치 목록 저장 실패: {e}"))
 }
 
 #[tauri::command]
