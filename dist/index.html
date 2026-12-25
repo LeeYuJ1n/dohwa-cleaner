@@ -178,7 +178,7 @@
   <!-- 프로그램 삭제 -->
   <section class="view active" id="view-programs">
     <h1 data-i18n="programsTitle">프로그램 삭제</h1>
-    <p class="subtitle" data-i18n="programsSub">삭제할 프로그램을 골라주세요. 한 번에 최대 50개까지 삭제할 수 있어요.</p>
+    <p class="subtitle" data-i18n="programsSub">삭제할 프로그램을 골라주세요. 한 번에 최대 10개까지 삭제할 수 있어요.</p>
 
     <div class="banner" id="programBanner"></div>
 
@@ -301,7 +301,7 @@
 
 <script>
 "use strict";
-const MAX_BATCH = 50;
+const MAX_BATCH = 10;
 const PARALLEL_UNINSTALLS = 10; // 동시 삭제 10개 고정
 const invoke = (cmd, args) => {
   if (!window.__TAURI__ || !window.__TAURI__.core) {
@@ -318,7 +318,7 @@ const I18N = {
     navPrograms:"프로그램 삭제", navHistory:"기록", navSettings:"설정",
     sideFoot:"광고·계정·추적 없는 오픈소스 프로그램이에요.",
     programsTitle:"프로그램 삭제",
-    programsSub:"삭제할 프로그램을 골라주세요. 한 번에 최대 50개까지 삭제할 수 있어요.", programsEmpty:"표시할 프로그램이 없어요.",
+    programsSub:"삭제할 프로그램을 골라주세요. 한 번에 최대 10개까지 삭제할 수 있어요.", programsEmpty:"표시할 프로그램이 없어요.",
     searchPh:"프로그램 이름이나 게시자 검색", filterAll:"전체", filterRecent:"최근 설치 (30일)",
     filterLarge:"큰 용량 (100MB 이상)", sortName:"이름순", sortSize:"크기 큰 순", sortDate:"최근 설치순",
     showSystem:"시스템 항목 표시", refresh:"새로고침", cancel:"취소",
@@ -335,7 +335,7 @@ const I18N = {
     loading:"불러오는 중이에요…", loadError:"프로그램 목록을 불러오지 못했어요.",
     notTauri:"이 화면은 도화가 CLEANER 프로그램 안에서 실행해야 해요.",
     programCount:"프로그램 {n}개", selectedCount:"{n}개 선택", totalSize:"예상 용량 {size}",
-    maxBatchWarn:"한 번에 최대 50개까지 삭제할 수 있어요",
+    maxBatchWarn:"한 번에 최대 10개까지 삭제할 수 있어요",
     colName:"이름", colVersion:"버전", colDate:"설치일", colSize:"크기", colStatus:"상태",
     systemTag:"시스템", noRemoveTag:"삭제 불가",
     stWaiting:"대기", stRunning:"삭제 중", stDone:"완료", stFailed:"실패", stCancelled:"취소됨",
@@ -383,7 +383,7 @@ const I18N = {
     loading:"Loading…", loadError:"Could not load the program list.",
     notTauri:"Please run this screen inside the Dohwa CLEANER app.",
     programCount:"{n} programs", selectedCount:"{n} selected", totalSize:"Estimated size {size}",
-    maxBatchWarn:"You can delete up to 50 programs at a time",
+    maxBatchWarn:"You can delete up to 10 programs at a time",
     colName:"Name", colVersion:"Version", colDate:"Installed", colSize:"Size", colStatus:"Status",
     systemTag:"System", noRemoveTag:"Cannot remove",
     stWaiting:"Waiting", stRunning:"Deleting", stDone:"Done", stFailed:"Failed", stCancelled:"Cancelled",
@@ -558,7 +558,7 @@ function renderPrograms() {
   if (selectAll) {
     selectAll.addEventListener("change", () => {
       if (selectAll.checked) {
-        // 전체 선택도 한 번에 최대 50개까지만
+        // 전체 선택도 한 번에 최대 10개까지만
         state.selected = new Set(selectable.slice(0, MAX_BATCH).map((p) => p.id));
       } else {
         state.selected.clear();
