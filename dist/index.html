@@ -340,7 +340,7 @@ const I18N = {
     systemTag:"시스템", noRemoveTag:"삭제 불가",
     stWaiting:"대기", stRunning:"삭제 중", stDone:"완료", stFailed:"실패", stCancelled:"취소됨",
     deleting:"삭제 중", confirmDeleteTitle:"프로그램 삭제",
-    confirmDeleteBody:"아래 {n}개 프로그램을 삭제할까요? 각 프로그램의 원래 제거 프로그램이 실행되고, 삭제 후 잔여 항목(확실·보통)도 함께 삭제돼요. 주의 항목은 자동 삭제하지 않아요.",
+    confirmDeleteBody:"아래 {n}개 프로그램을 삭제할까요? 각 프로그램의 원래 제거 프로그램이 실행되고, 삭제 후 관련된 잔여 항목(폴더·바로가기·레지스트리 등)도 전부 함께 삭제돼요.",
     autoLeftoverScanning:"잔여 항목을 검사하고 삭제하는 중이에요…",
     autoLeftoverDone:"잔여 항목 {ok}개를 함께 삭제했어요{failNote}{remainNote}.",
     autoLeftoverFailNote:", {fail}개는 삭제하지 못했어요",
@@ -388,7 +388,7 @@ const I18N = {
     systemTag:"System", noRemoveTag:"Cannot remove",
     stWaiting:"Waiting", stRunning:"Deleting", stDone:"Done", stFailed:"Failed", stCancelled:"Cancelled",
     deleting:"Deleting", confirmDeleteTitle:"Uninstall programs",
-    confirmDeleteBody:"Delete these {n} programs? Each program's own uninstaller will run, and leftovers (certain/likely) will be deleted together. Caution items are not deleted automatically.",
+    confirmDeleteBody:"Delete these {n} programs? Each program's own uninstaller will run, and all related leftovers (folders, shortcuts, registry, etc.) will be deleted together.",
     autoLeftoverScanning:"Scanning and deleting leftovers…",
     autoLeftoverDone:"Deleted {ok} leftovers together{failNote}{remainNote}.",
     autoLeftoverFailNote:", {fail} could not be deleted",
@@ -759,7 +759,7 @@ async function runBatch(programs, useRestorePoint) {
   state.selected.clear();
 
   // 삭제에 성공한 프로그램의 잔여 항목(확실·보통)을 한 번에 함께 삭제
-  // 주의(low) 항목은 자동 삭제하지 않음
+  // 찾은 잔여 항목은 전부 함께 삭제
   let leftoverMsg = "";
   const succeeded = batch.results.filter((r) => r.result.success).map((r) => r.program);
   if (succeeded.length) {
@@ -767,8 +767,8 @@ async function runBatch(programs, useRestorePoint) {
     $("progressNote").textContent = "";
     try {
       const found = await collectLeftovers(succeeded);
-      const autoItems = found.filter((i) => i.confidence !== "low");
-      const remainItems = found.filter((i) => i.confidence === "low");
+      const autoItems = found;
+      const remainItems = [];
       let deletedCount = 0;
       let failedItems = [];
       if (autoItems.length) {
