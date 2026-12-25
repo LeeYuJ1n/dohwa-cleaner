@@ -14,13 +14,11 @@ jobs:
       actions: write
     steps:
       - uses: actions/checkout@v4
-      - name: Delete previous release and old build runs
+      - name: Delete old build runs
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          version=$(python -c "import json;print(json.load(open('src-tauri/tauri.conf.json',encoding='utf-8'))['version'])")
-          gh release delete "v$version" --yes --cleanup-tag || true
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=100" \
             --jq '.workflow_runs[].id' | while read -r run_id; do
             if [ "$run_id" != "$GITHUB_RUN_ID" ]; then
@@ -33,16 +31,9 @@ jobs:
         run: '[IO.File]::WriteAllBytes("src-tauri/icons/icon.png", [Convert]::FromBase64String((Get-Content "src-tauri/icons/icon.png.b64" -Raw)))'
       - name: Generate app icons
         run: npm install -g @tauri-apps/cli@^2; tauri icon src-tauri/icons/icon.png
-      - uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          projectPath: .
-          tagName: v__VERSION__
-          releaseName: "도화가 CLEANER v__VERSION__"
-          releaseDraft: false
-          prerelease: false
-      - name: Add portable exe and checksums to release
+      - name: Build app
+        run: tauri build
+      - name: Publish release (replace files in the existing release)
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -51,13 +42,19 @@ jobs:
           $tag = "v$version"
           $portable = "dohwa-cleaner-$tag-portable.exe"
           Copy-Item "src-tauri/target/release/dohwa-cleaner.exe" $portable
-          $files = @($portable)
           $installer = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" |
             Select-Object -First 1
-          if ($installer) { $files += $installer.FullName }
+          if (-not $installer) { throw "NSIS installer not found" }
+          $files = @($installer.FullName, $portable)
           $lines = foreach ($file in $files) {
             $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
             "$hash  $(Split-Path $file -Leaf)"
           }
           $lines | Set-Content "SHA256SUMS.txt" -Encoding ascii
-          gh release upload $tag $portable "SHA256SUMS.txt" --clobber
+          $assets = @($installer.FullName, $portable, "SHA256SUMS.txt")
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @assets --clobber
+          } else {
+            gh release create $tag @assets --title "도화가 CLEANER $tag" --notes "프로그램 삭제와 잔여 파일·레지스트리 정리를 한 번에 하는 오픈소스 Windows 정리 도구예요. 광고, 계정, 추적이 없습니다."
+          }
