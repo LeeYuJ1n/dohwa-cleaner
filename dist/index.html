@@ -42,6 +42,11 @@
   .nav-badge{margin-left:auto;background:var(--accent);color:#fff;border-radius:999px;
     font-size:11px;font-weight:700;padding:2px 8px;display:none}
   .side-foot{margin-top:auto;color:var(--muted);font-size:12px;line-height:1.6;padding:0 8px}
+  .update-banner{margin-top:14px;background:var(--accent-soft);border:1px solid var(--border);
+    border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px}
+  .update-banner-text{font-weight:700;font-size:13.5px;line-height:1.5}
+  .update-banner-error{color:var(--bad);font-size:12.5px;line-height:1.5;word-break:break-word}
+  .update-banner .btn{width:100%}
 
   /* 본문 */
   main{flex:1;min-width:0;display:flex;flex-direction:column}
@@ -63,7 +68,9 @@
   .row.selected{background:var(--accent-soft)}
   .row-head{font-size:12px;font-weight:700;color:var(--muted);background:var(--surface2)}
   .avatar{width:40px;height:40px;border-radius:11px;display:flex;align-items:center;justify-content:center;
-    font-weight:800;color:#fff;font-size:16px}
+    font-weight:800;color:#fff;font-size:16px;position:relative;overflow:hidden;flex:none}
+  .avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;
+    background:var(--surface2);padding:3px;box-sizing:border-box}
   .prog-name{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .prog-sub{color:var(--muted);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
   .cell{color:var(--muted);font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -168,6 +175,12 @@
   <button class="nav-btn" data-view="leftovers"><span class="nav-icon">✨</span><span data-i18n="navLeftovers">잔여 항목</span><span class="nav-badge" id="leftoverBadge"></span></button>
   <button class="nav-btn" data-view="history"><span class="nav-icon">🕘</span><span data-i18n="navHistory">기록</span></button>
   <button class="nav-btn" data-view="settings"><span class="nav-icon">⚙️</span><span data-i18n="navSettings">설정</span><span class="nav-badge" id="updateBadge">NEW</span></button>
+  <div class="update-banner" id="updateBanner" style="display:none">
+    <div class="update-banner-text" id="updateBannerText"></div>
+    <button class="btn primary" id="updateNowBtn" data-i18n="updateNow">업데이트</button>
+    <div class="update-banner-error" id="updateBannerError" style="display:none"></div>
+    <button class="btn" id="manualDownloadBtn" style="display:none" data-i18n="manualDownload">수동 다운로드</button>
+  </div>
   <div class="side-foot" data-i18n="sideFoot">광고·계정·추적 없는 오픈소스 프로그램이에요.</div>
 </aside>
 
@@ -279,7 +292,7 @@
           <div class="setting-desc" id="updateStatus"></div>
         </div>
         <button class="btn" id="checkUpdateBtn" data-i18n="checkUpdate">확인하기</button>
-        <button class="btn primary" id="downloadUpdateBtn" style="display:none" data-i18n="download">다운로드</button>
+        <button class="btn primary" id="downloadUpdateBtn" style="display:none" data-i18n="updateNow">업데이트</button>
       </div>
     </div>
   </section>
@@ -366,8 +379,12 @@ const I18N = {
     openBackup:"백업 폴더 열기", historyEmpty:"아직 기록이 없어요.",
     actUninstall:"프로그램 삭제", actLeftovers:"잔여 항목 정리", actRestore:"복원 지점",
     confirmClearHistory:"기록을 모두 지울까요?", clearBtn:"지우기",
-    updateChecking:"확인하는 중이에요…", updateLatest:"최신 버전이에요. (v{v})",
-    updateAvailable:"새 버전 v{v}이 있어요.", updateError:"업데이트를 확인하지 못했어요.",
+    updateChecking:"확인하는 중이에요…", updateLatest:"최신 빌드예요. (v{v})",
+    updateAvailable:"새 빌드가 있어요. 업데이트할 수 있어요.", updateError:"업데이트를 확인하지 못했어요.",
+    updateBanner:"새 빌드 업데이트가 가능합니다.", updateNow:"업데이트",
+    updateDownloading:"업데이트를 다운로드하는 중이에요…",
+    updateInstalling:"설치를 시작해요. 앱이 잠시 종료된 뒤 다시 열려요.",
+    updateFailed:"업데이트에 실패했어요. {msg}", manualDownload:"수동 다운로드",
     unknownPublisher:"게시자 없음", sizeUnknown:"-",
   },
   en: {
@@ -418,8 +435,12 @@ const I18N = {
     openBackup:"Open backup folder", historyEmpty:"No history yet.",
     actUninstall:"Uninstall", actLeftovers:"Leftover cleanup", actRestore:"Restore point",
     confirmClearHistory:"Clear all history?", clearBtn:"Clear",
-    updateChecking:"Checking…", updateLatest:"You are on the latest version. (v{v})",
-    updateAvailable:"Version v{v} is available.", updateError:"Could not check for updates.",
+    updateChecking:"Checking…", updateLatest:"You are on the latest build. (v{v})",
+    updateAvailable:"A new build is available. You can update now.", updateError:"Could not check for updates.",
+    updateBanner:"A new build update is available.", updateNow:"Update",
+    updateDownloading:"Downloading the update…",
+    updateInstalling:"Starting installation. The app will close briefly and reopen.",
+    updateFailed:"Update failed. {msg}", manualDownload:"Download manually",
     unknownPublisher:"Unknown publisher", sizeUnknown:"-",
   },
 };
@@ -450,6 +471,8 @@ const state = {
   batch: null,             // 실행 중인 삭제 큐
   lastBatchPrograms: [],
   updateUrl: null,
+  updateVersion: null,
+  updating: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -518,6 +541,12 @@ function avatarColor(name) {
   for (const c of name) h = (h * 31 + c.codePointAt(0)) >>> 0;
   return AVATAR_COLORS[h % AVATAR_COLORS.length];
 }
+// 실제 아이콘이 있으면 이미지로, 없거나 깨지면 첫 글자 타일로 보여준다.
+function avatarHtml(p) {
+  const letter = esc((p.name || "?").trim().charAt(0).toUpperCase());
+  const img = p.icon ? `<img src="${esc(p.icon)}" alt="" onerror="this.remove()">` : "";
+  return `<span class="avatar" style="background:${avatarColor(p.name)}">${letter}${img}</span>`;
+}
 function statusHtml(p) {
   const st = state.status.get(p.id);
   if (!st) return "";
@@ -546,7 +575,7 @@ function renderPrograms() {
     html += `<div class="row ${checked ? "selected" : ""}" data-id="${esc(p.id)}">
       <span><input type="checkbox" class="prog-check" data-id="${esc(p.id)}"
         ${checked ? "checked" : ""} ${p.uninstallable ? "" : "disabled"}></span>
-      <span class="avatar" style="background:${avatarColor(p.name)}">${esc((p.name || "?").trim().charAt(0).toUpperCase())}</span>
+      ${avatarHtml(p)}
       <span style="min-width:0">
         <div class="prog-name">${esc(p.name)}${p.system ? `<span class="tag">${t("systemTag")}</span>` : ""}${p.uninstallable ? "" : `<span class="tag">${t("noRemoveTag")}</span>`}</div>
         <div class="prog-sub">${esc(p.publisher || t("unknownPublisher"))}${p.install_location ? " · " + esc(p.install_location) : ""}</div>
@@ -1037,12 +1066,47 @@ function bindSettings() {
   $("languageSelect").value = settings.language;
   $("languageSelect").addEventListener("change", (e) => {
     settings.language = e.target.value; saveSettings();
-    applyI18n(); renderPrograms(); renderLeftovers();
+    applyI18n(); renderPrograms(); renderLeftovers(); refreshUpdateBanner();
   });
   $("checkUpdateBtn").addEventListener("click", () => checkUpdate(true));
-  $("downloadUpdateBtn").addEventListener("click", () => {
+  $("downloadUpdateBtn").addEventListener("click", installUpdate);
+  $("updateNowBtn").addEventListener("click", installUpdate);
+  $("manualDownloadBtn").addEventListener("click", () => {
     if (state.updateUrl) invoke("open_url", { url: state.updateUrl }).catch(() => {});
   });
+}
+
+function refreshUpdateBanner() {
+  if (!state.updateVersion || state.updating) return;
+  $("updateBannerText").textContent = t("updateBanner", { v: state.updateVersion });
+}
+
+async function installUpdate() {
+  if (state.updating) return;
+  state.updating = true;
+  const buttons = [$("updateNowBtn"), $("downloadUpdateBtn"), $("checkUpdateBtn")];
+  buttons.forEach((b) => { b.disabled = true; });
+  $("updateNowBtn").textContent = t("updateDownloading");
+  $("updateBannerText").textContent = t("updateDownloading");
+  $("updateStatus").textContent = t("updateDownloading");
+  $("updateBannerError").style.display = "none";
+  $("manualDownloadBtn").style.display = "none";
+  try {
+    // 성공하면 백엔드가 설치를 시작하고 앱을 종료한 뒤 다시 실행한다.
+    await invoke("download_and_install_update");
+    $("updateBannerText").textContent = t("updateInstalling");
+    $("updateStatus").textContent = t("updateInstalling");
+  } catch (e) {
+    state.updating = false;
+    buttons.forEach((b) => { b.disabled = false; });
+    $("updateNowBtn").textContent = t("updateNow");
+    refreshUpdateBanner();
+    const message = t("updateFailed", { msg: String(e) });
+    $("updateBannerError").textContent = message;
+    $("updateBannerError").style.display = "";
+    $("manualDownloadBtn").style.display = state.updateUrl ? "" : "none";
+    $("updateStatus").textContent = message;
+  }
 }
 
 async function checkUpdate(manual) {
@@ -1052,13 +1116,18 @@ async function checkUpdate(manual) {
     $("logoVersion").textContent = "v" + info.current_version;
     if (info.update_available) {
       $("updateStatus").textContent = t("updateAvailable", { v: info.latest_version });
-      state.updateUrl = info.download_url || info.release_url;
-      $("downloadUpdateBtn").style.display = state.updateUrl ? "" : "none";
-      $("updateBadge").style.display = "";
+      state.updateUrl = info.release_url || info.download_url;
+      state.updateVersion = info.latest_version;
+      $("downloadUpdateBtn").style.display = "";
+      $("updateBadge").style.display = "inline-block";
+      $("updateBanner").style.display = "";
+      refreshUpdateBanner();
     } else {
       $("updateStatus").textContent = t("updateLatest", { v: info.current_version });
+      state.updateVersion = null;
       $("downloadUpdateBtn").style.display = "none";
       $("updateBadge").style.display = "none";
+      $("updateBanner").style.display = "none";
     }
   } catch (e) {
     if (manual) $("updateStatus").textContent = t("updateError");

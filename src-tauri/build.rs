@@ -1,4 +1,12 @@
 fn main() {
+    // 버전은 v0.1.0으로 고정되므로, 업데이트 감지는 빌드 시각으로 비교한다.
+    // 빌드할 때마다 시각이 바뀌어 재컴파일이 생기는 것은 감수한다.
+    let epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    println!("cargo:rustc-env=DOHWA_BUILD_EPOCH={epoch}");
+
     // 커맨드를 매니페스트에 등록하고 capability에서 허용 목록으로 관리한다.
     tauri_build::try_build(
         tauri_build::Attributes::new().app_manifest(
@@ -13,6 +21,7 @@ fn main() {
                 "list_history",
                 "clear_history",
                 "check_update",
+                "download_and_install_update",
                 "open_url",
                 "open_folder",
             ]),

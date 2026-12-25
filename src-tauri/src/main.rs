@@ -8,7 +8,7 @@
 //! - 파일/폴더는 기본 휴지통으로 보낸다.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
@@ -31,6 +31,14 @@ struct Program {
     size_kb: Option<u64>,
     install_location: String,
     icon_path: String,
+    /// 실제 프로그램 아이콘 PNG data URL. 추출 실패 시 None (프론트는 글자 타일 표시)
+    icon: Option<String>,
+    /// DisplayIcon 원본 값 (아이콘 추출용, 프론트로 보내지 않음)
+    #[serde(skip)]
+    display_icon: String,
+    /// UninstallString 원본 값 (아이콘 추출용, 프론트로 보내지 않음)
+    #[serde(skip)]
+    uninstall_string: String,
     /// SystemComponent=1 인 Windows 시스템 구성요소 (기본 숨김)
     system: bool,
     /// NoRemove=1 이면 false
@@ -145,23 +153,66 @@ fn now_secs() -> u64 {
 // 업데이트 확인 (도화가 NOTE 앱 방식 재사용)
 // ---------------------------------------------------------------------------
 
-fn parse_version(v: &str) -> Vec<u64> {
-    v.trim()
-        .trim_start_matches('v')
-        .split(['.', '-', '+'])
-        .filter_map(|p| p.parse::<u64>().ok())
-        .collect()
+/// 이 빌드가 만들어진 시각 (UTC epoch 초, build.rs가 주입).
+/// 버전이 v0.1.0으로 고정이라 업데이트 감지는 빌드 시각으로 비교한다.
+fn build_epoch() -> u64 {
+    env!("DOHWA_BUILD_EPOCH").parse().unwrap_or(0)
 }
 
-fn is_newer(latest: &str, current: &str) -> bool {
-    let (l, c) = (parse_version(latest), parse_version(current));
-    for i in 0..l.len().max(c.len()) {
-        let (lv, cv) = (l.get(i).copied().unwrap_or(0), c.get(i).copied().unwrap_or(0));
-        if lv != cv {
-            return lv > cv;
+/// 그레고리력 날짜를 1970-01-01 기준 일수로 바꾼다 (Howard Hinnant 알고리즘).
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = ((month + 9) % 12) as i64;
+    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// ISO8601 문자열("2026-12-25T20:10:54Z")을 UTC epoch 초로 파싱한다.
+fn parse_iso8601_epoch(s: &str) -> Option<u64> {
+    let bytes = s.as_bytes();
+    if bytes.len() < 20 {
+        return None;
+    }
+    let num = |from: usize, to: usize| -> Option<i64> { s.get(from..to)?.parse().ok() };
+    if bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'T' {
+        return None;
+    }
+    if bytes[13] != b':' || bytes[16] != b':' {
+        return None;
+    }
+    let year = num(0, 4)?;
+    let month = num(5, 7)? as u32;
+    let day = num(8, 10)? as u32;
+    let hour = num(11, 13)?;
+    let minute = num(14, 16)?;
+    let second = num(17, 19)?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    let mut epoch =
+        days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second;
+
+    // 시간대 오프셋(+09:00 등)이 있으면 UTC로 되돌린다. Z는 그대로.
+    let rest = &s[19..];
+    if let Some(pos) = rest.find(['+', '-']) {
+        let offset = &rest[pos..];
+        let sign: i64 = if offset.starts_with('+') { 1 } else { -1 };
+        let digits: String = offset[1..].chars().filter(|c| c.is_ascii_digit()).collect();
+        if digits.len() >= 4 {
+            let oh: i64 = digits[0..2].parse().ok()?;
+            let om: i64 = digits[2..4].parse().ok()?;
+            epoch -= sign * (oh * 3600 + om * 60);
         }
     }
-    false
+    u64::try_from(epoch).ok()
 }
 
 /// PowerShell로 HTTPS 요청을 보내 본문을 문자열로 받는다 (Windows 전용 앱).
@@ -202,20 +253,31 @@ fn fetch_update_info() -> Result<UpdateInfo, String> {
         .ok_or("최신 버전 정보를 찾지 못했어요.")?;
     let latest = tag.trim_start_matches('v').to_string();
     let current = env!("CARGO_PKG_VERSION").to_string();
-    let download_url = json["assets"].as_array().and_then(|assets| {
-        assets.iter().find_map(|a| {
-            let name = a["name"].as_str()?;
-            let url = a["browser_download_url"].as_str()?;
-            (name.ends_with("-setup.exe") && url.starts_with(DOWNLOAD_PREFIX))
-                .then(|| url.to_string())
+    let setup_asset = json["assets"].as_array().and_then(|assets| {
+        assets.iter().find(|a| {
+            let name = a["name"].as_str().unwrap_or_default();
+            let url = a["browser_download_url"].as_str().unwrap_or_default();
+            name.ends_with("-setup.exe") && url.starts_with(DOWNLOAD_PREFIX)
         })
     });
+    let download_url = setup_asset
+        .and_then(|a| a["browser_download_url"].as_str())
+        .map(|u| u.to_string());
+    // 버전이 같으므로 설치 파일이 올라온 시각과 내 빌드 시각을 비교한다.
+    // 내 빌드의 자산은 빌드 시작 몇 분 뒤에 올라오므로 10분 여유를 둔다.
+    let asset_epoch = setup_asset
+        .and_then(|a| a["updated_at"].as_str())
+        .or_else(|| json["published_at"].as_str())
+        .and_then(parse_iso8601_epoch);
+    let update_available = asset_epoch
+        .map(|t| t > build_epoch() + 600)
+        .unwrap_or(false);
     let release_url = json["html_url"]
         .as_str()
         .filter(|u| u.starts_with(RELEASE_PAGE_PREFIX))
         .map(|u| u.to_string());
     Ok(UpdateInfo {
-        update_available: is_newer(&latest, &current),
+        update_available,
         current_version: current,
         latest_version: latest,
         download_url,
@@ -226,6 +288,144 @@ fn fetch_update_info() -> Result<UpdateInfo, String> {
 #[tauri::command]
 async fn check_update() -> Result<UpdateInfo, String> {
     tauri::async_runtime::spawn_blocking(fetch_update_info)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// 업데이트 설치 파일 주소가 우리 저장소의 릴리스 다운로드인지 엄격히 검증한다.
+/// 프론트가 준 주소는 쓰지 않고, 백엔드가 GitHub API에서 다시 조회한 값만 넘긴다.
+fn validate_download_url(url: &str) -> Result<(), String> {
+    let valid = url.starts_with(DOWNLOAD_PREFIX)
+        && url.ends_with("-setup.exe")
+        && !url.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`'));
+    if valid {
+        Ok(())
+    } else {
+        Err("업데이트 파일 주소를 확인하지 못했어요.".into())
+    }
+}
+
+/// 설치 완료 후 다시 실행할 exe 경로를 정한다.
+/// 설치된 위치에서 실행 중이면 그 경로, 포터블 실행이면 기본 설치 경로를 쓴다.
+#[cfg(windows)]
+fn relaunch_target() -> Option<PathBuf> {
+    if let Ok(current) = std::env::current_exe() {
+        let name_ok = current
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase() == "dohwa-cleaner.exe")
+            .unwrap_or(false);
+        if name_ok {
+            if let Some(parent) = current.parent() {
+                let parent_lower = parent.to_string_lossy().to_lowercase();
+                // NSIS 설치 폴더에는 uninstall.exe가 함께 있다.
+                let installed_here = parent.join("uninstall.exe").is_file()
+                    || parent_lower.contains(r"\appdata\local\")
+                    || parent_lower.contains(r"\program files");
+                if installed_here {
+                    return Some(current);
+                }
+            }
+        }
+    }
+    env_path("LOCALAPPDATA").map(|p| p.join("도화가 CLEANER").join("dohwa-cleaner.exe"))
+}
+
+/// 최신 설치 파일을 내려받아 무인 설치를 시작하고 앱을 종료한다.
+/// 설치가 끝나면 헬퍼가 앱을 다시 실행한다.
+#[cfg(windows)]
+fn download_and_install_update_impl(app: AppHandle) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    // 프론트 값을 믿지 않고 GitHub API에서 최신 릴리스를 다시 조회한다.
+    let info = fetch_update_info()?;
+    if !info.update_available {
+        return Err("이미 최신 버전이에요.".into());
+    }
+    let url = info
+        .download_url
+        .ok_or("업데이트 설치 파일을 찾지 못했어요.")?;
+    validate_download_url(&url)?;
+
+    let dir = std::env::temp_dir().join(format!("dohwa-cleaner-update-{}", now_secs()));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("임시 폴더 생성 실패: {e}"))?;
+    let installer = dir.join("dohwa-cleaner-setup.exe");
+
+    let out = std::process::Command::new("curl.exe")
+        .args([
+            "-L",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--retry",
+            "2",
+            "-o",
+        ])
+        .arg(&installer)
+        .arg(&url)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("업데이트 다운로드 실행 실패: {e}"))?;
+    if !out.status.success() {
+        let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if detail.is_empty() {
+            "업데이트 다운로드에 실패했어요. 인터넷 연결을 확인해주세요.".into()
+        } else {
+            format!("업데이트 다운로드에 실패했어요. ({detail})")
+        });
+    }
+    let size = std::fs::metadata(&installer).map(|m| m.len()).unwrap_or(0);
+    if size < 100_000 {
+        return Err("업데이트 파일이 올바르지 않아 설치를 중단했어요.".into());
+    }
+
+    // 앱이 종료된 뒤 무인 설치(/S)를 실행하고, 끝나면 앱을 다시 켜는 헬퍼를 띄운다.
+    let quote = |p: &Path| p.to_string_lossy().replace('\'', "''");
+    let relaunch = relaunch_target()
+        .map(|target| {
+            format!(
+                "if (Test-Path -LiteralPath '{}') {{ Start-Process -FilePath '{}' }}",
+                quote(&target),
+                quote(&target)
+            )
+        })
+        .unwrap_or_default();
+    let script = format!(
+        "Start-Sleep -Milliseconds 800; \
+         Start-Process -FilePath '{}' -ArgumentList '/S' -Wait; {relaunch}",
+        quote(&installer)
+    );
+    let script_path = dir.join("update-helper.ps1");
+    std::fs::write(&script_path, script)
+        .map_err(|e| format!("업데이트 준비 실패: {e}"))?;
+    std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ])
+        .arg(&script_path)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("업데이트 설치 시작 실패: {e}"))?;
+
+    // 설치 프로그램이 파일을 덮어쓸 수 있게 앱을 종료한다.
+    app.exit(0);
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn download_and_install_update_impl(_app: AppHandle) -> Result<(), String> {
+    Err("업데이트 설치는 Windows 프로그램에서만 가능해요.".into())
+}
+
+#[tauri::command]
+async fn download_and_install_update(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || download_and_install_update_impl(app))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -327,15 +527,45 @@ fn format_install_date(raw: &str) -> String {
     }
 }
 
-/// DisplayIcon 값("C:\...\app.exe,0")에서 아이콘 파일 경로만 뽑는다.
-fn clean_icon_path(raw: &str) -> String {
-    let s = raw.trim().trim_matches('"');
-    match s.rsplit_once(',') {
-        Some((path, idx)) if idx.trim().parse::<i32>().is_ok() => {
-            path.trim().trim_matches('"').to_string()
-        }
-        _ => s.to_string(),
+/// DisplayIcon 값("C:\...\app.exe,0", `"C:\...\app.exe",-101`)을
+/// (아이콘 파일 경로, 아이콘 인덱스)로 나눈다. 인덱스가 음수면 리소스 ID다.
+fn parse_display_icon(raw: &str) -> Option<(String, i32)> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
     }
+    // 간접 문자열(@경로,인덱스) 표시는 @를 떼고 같은 방식으로 읽는다.
+    let s = s.strip_prefix('@').unwrap_or(s).trim();
+    let (path, index) = if let Some(stripped) = s.strip_prefix('"') {
+        match stripped.find('"') {
+            Some(end) => {
+                let rest = stripped[end + 1..].trim().trim_start_matches(',');
+                let index = rest.trim().parse::<i32>().unwrap_or(0);
+                (stripped[..end].to_string(), index)
+            }
+            None => (stripped.to_string(), 0),
+        }
+    } else {
+        match s.rsplit_once(',') {
+            Some((path, idx)) => match idx.trim().parse::<i32>() {
+                Ok(index) => (path.trim().trim_matches('"').to_string(), index),
+                // 경로 자체에 쉼표가 있는 경우: 전체를 경로로 본다.
+                Err(_) => (s.trim_matches('"').to_string(), 0),
+            },
+            None => (s.trim_matches('"').to_string(), 0),
+        }
+    };
+    let path = expand_env(path.trim());
+    if path.is_empty() {
+        None
+    } else {
+        Some((path, index))
+    }
+}
+
+/// DisplayIcon 값에서 아이콘 파일 경로만 뽑는다.
+fn clean_icon_path(raw: &str) -> String {
+    parse_display_icon(raw).map(|(path, _)| path).unwrap_or_default()
 }
 
 #[cfg(windows)]
@@ -372,6 +602,7 @@ fn read_uninstall_root(hive_name: &str, root_path: &str) -> Vec<Program> {
             continue;
         }
         let uninstall_string = get_str("UninstallString");
+        let display_icon = get_str("DisplayIcon");
         programs.push(Program {
             id: format!("{}|{}\\{}", hive_name, root_path, sub_name),
             name,
@@ -380,7 +611,10 @@ fn read_uninstall_root(hive_name: &str, root_path: &str) -> Vec<Program> {
             install_date: format_install_date(&get_str("InstallDate")),
             size_kb: get_u32("EstimatedSize").map(|v| v as u64),
             install_location: get_str("InstallLocation").trim().to_string(),
-            icon_path: clean_icon_path(&get_str("DisplayIcon")),
+            icon_path: clean_icon_path(&display_icon),
+            icon: None,
+            display_icon,
+            uninstall_string: uninstall_string.clone(),
             system: get_u32("SystemComponent") == Some(1),
             uninstallable: get_u32("NoRemove") != Some(1),
             has_quiet_uninstall: !get_str("QuietUninstallString").trim().is_empty(),
@@ -393,7 +627,6 @@ fn read_uninstall_root(hive_name: &str, root_path: &str) -> Vec<Program> {
 #[cfg(windows)]
 fn list_programs_impl() -> Result<Vec<Program>, String> {
     // 레지스트리 4개 경로(HKLM/HKCU x 64/32비트)를 병렬로 읽는다.
-    // 아이콘 추출 같은 느린 작업은 하지 않고 경로만 수집한다.
     let per_root: Vec<Vec<Program>> = std::thread::scope(|scope| {
         let handles: Vec<_> = UNINSTALL_ROOTS
             .iter()
@@ -423,6 +656,9 @@ fn list_programs_impl() -> Result<Vec<Program>, String> {
         }
     }
     programs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    // 실제 프로그램 아이콘을 병렬로 추출해 붙인다. 실패한 항목은 None으로 남고
+    // 목록 로딩 자체는 아이콘 때문에 실패하지 않는다.
+    attach_icons(&mut programs);
     Ok(programs)
 }
 
@@ -436,6 +672,597 @@ async fn list_programs() -> Result<Vec<Program>, String> {
     tauri::async_runtime::spawn_blocking(list_programs_impl)
         .await
         .map_err(|e| e.to_string())?
+}
+
+// ---------------------------------------------------------------------------
+// 프로그램 아이콘 추출 (Win32 FFI 직접 선언, 새 크레이트 없음)
+// ---------------------------------------------------------------------------
+
+/// 아이콘을 뽑을 후보 파일들을 우선순위대로 반환한다.
+/// 1) DisplayIcon 2) 제거 프로그램 exe 3) 설치 폴더 안의 exe
+#[cfg(windows)]
+fn icon_candidates(program: &Program) -> Vec<(String, i32)> {
+    let mut candidates: Vec<(String, i32)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut push = |path: String, index: i32, candidates: &mut Vec<(String, i32)>| {
+        let key = format!("{}|{}", path.to_lowercase(), index);
+        if seen.insert(key) {
+            candidates.push((path, index));
+        }
+    };
+
+    if let Some((path, index)) = parse_display_icon(&program.display_icon) {
+        push(path, index, &mut candidates);
+    }
+
+    let (exe, _) = parse_command(&program.uninstall_string);
+    let exe_lower = exe.to_lowercase();
+    let stem = Path::new(&exe)
+        .file_stem()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    // msiexec 등 시스템 실행 파일 아이콘은 프로그램 아이콘이 아니므로 제외한다.
+    const SYSTEM_EXES: [&str; 7] = [
+        "msiexec",
+        "rundll32",
+        "regsvr32",
+        "wscript",
+        "cscript",
+        "cmd",
+        "powershell",
+    ];
+    if exe_lower.ends_with(".exe") && !SYSTEM_EXES.contains(&stem.as_str()) {
+        push(exe, 0, &mut candidates);
+    }
+
+    if let Some(path) = find_install_exe(program) {
+        push(path, 0, &mut candidates);
+    }
+    candidates
+}
+
+/// 설치 폴더(한 단계 하위 폴더까지)에서 프로그램명과 가장 비슷한 exe를 찾는다.
+#[cfg(windows)]
+fn find_install_exe(program: &Program) -> Option<String> {
+    let raw = program.install_location.trim().trim_matches('"');
+    if raw.is_empty() {
+        return None;
+    }
+    let dir = PathBuf::from(expand_env(raw));
+    if !dir.is_dir() {
+        return None;
+    }
+    // Program Files 루트처럼 여러 프로그램이 공유하는 폴더는 건너뛴다.
+    let dir_lower = dir.to_string_lossy().to_lowercase();
+    let dir_lower = dir_lower.trim_end_matches('\\');
+    if dir_lower.ends_with(r"\program files")
+        || dir_lower.ends_with(r"\program files (x86)")
+        || dir.parent().is_none()
+    {
+        return None;
+    }
+
+    let name_norm = normalize(&program.name);
+    let publisher_norm = normalize(&program.publisher);
+    let mut best: Option<(i32, String)> = None;
+    let mut scanned = 0usize;
+    let mut stack: Vec<(PathBuf, usize)> = vec![(dir, 0)];
+    while let Some((current, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in entries.filter_map(|e| e.ok()) {
+            scanned += 1;
+            if scanned > 400 {
+                break;
+            }
+            let path = entry.path();
+            if path.is_dir() {
+                if depth == 0 {
+                    stack.push((path, depth + 1));
+                }
+                continue;
+            }
+            let is_exe = path
+                .extension()
+                .map(|e| e.to_string_lossy().to_lowercase() == "exe")
+                .unwrap_or(false);
+            if !is_exe {
+                continue;
+            }
+            let stem = path
+                .file_stem()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let stem_lower = stem.to_lowercase();
+            // 제거/설치/업데이트용 실행 파일 아이콘은 프로그램 아이콘이 아니다.
+            if ["unins", "uninstall", "setup", "install", "update", "crash"]
+                .iter()
+                .any(|prefix| stem_lower.starts_with(prefix))
+            {
+                continue;
+            }
+            let stem_norm = normalize(&stem);
+            let mut score = if !name_norm.is_empty() && stem_norm == name_norm {
+                100
+            } else if stem_norm.chars().count() >= 3
+                && !name_norm.is_empty()
+                && (stem_norm.contains(&name_norm) || name_norm.contains(&stem_norm))
+            {
+                70
+            } else if !publisher_norm.is_empty() && stem_norm == publisher_norm {
+                40
+            } else {
+                10
+            };
+            if is_generic_name(&stem) {
+                score -= 5;
+            }
+            if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+                best = Some((score, path.to_string_lossy().to_string()));
+            }
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+/// 프로그램 하나의 아이콘 data URL을 구한다. 같은 파일은 캐시를 재사용한다.
+#[cfg(windows)]
+fn program_icon(
+    program: &Program,
+    cache: &mut HashMap<String, Option<String>>,
+) -> Option<String> {
+    for (path, index) in icon_candidates(program) {
+        let key = format!("{}|{}", path.to_lowercase(), index);
+        let icon = cache
+            .entry(key)
+            .or_insert_with(|| win_icon::extract_icon_data_url(&path, index))
+            .clone();
+        if icon.is_some() {
+            return icon;
+        }
+    }
+    None
+}
+
+/// 전체 프로그램 아이콘을 최대 8개 스레드로 병렬 추출한다.
+#[cfg(windows)]
+fn attach_icons(programs: &mut [Program]) {
+    if programs.is_empty() {
+        return;
+    }
+    let chunk = programs.len().div_ceil(8).max(1);
+    std::thread::scope(|scope| {
+        for part in programs.chunks_mut(chunk) {
+            scope.spawn(move || {
+                let mut cache: HashMap<String, Option<String>> = HashMap::new();
+                for program in part.iter_mut() {
+                    program.icon = program_icon(program, &mut cache);
+                }
+            });
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn attach_icons(_programs: &mut [Program]) {}
+
+/// PNG 인코딩 (zlib stored block 방식, 외부 크레이트 없이 직접 구현).
+#[allow(dead_code)]
+fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc: u32 = 0xFFFF_FFFF;
+        for &byte in data {
+            crc ^= byte as u32;
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+            }
+        }
+        !crc
+    }
+    fn adler32(data: &[u8]) -> u32 {
+        let (mut a, mut b): (u32, u32) = (1, 0);
+        for &byte in data {
+            a = (a + byte as u32) % 65521;
+            b = (b + a) % 65521;
+        }
+        (b << 16) | a
+    }
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let mut crc_data = Vec::with_capacity(4 + data.len());
+        crc_data.extend_from_slice(kind);
+        crc_data.extend_from_slice(data);
+        out.extend_from_slice(&crc32(&crc_data).to_be_bytes());
+    }
+
+    // 스캔라인마다 필터 바이트(0)를 붙인 원본 데이터
+    let row = (width * 4) as usize;
+    let mut raw = Vec::with_capacity((row + 1) * height as usize);
+    for y in 0..height as usize {
+        raw.push(0);
+        raw.extend_from_slice(&rgba[y * row..(y + 1) * row]);
+    }
+
+    // zlib 스트림: 헤더 + stored block(최대 65535바이트씩) + Adler32
+    let mut zlib = vec![0x78, 0x01];
+    let mut blocks = raw.chunks(65535).peekable();
+    if blocks.peek().is_none() {
+        zlib.extend_from_slice(&[1, 0, 0, 0xFF, 0xFF]);
+    }
+    while let Some(block) = blocks.next() {
+        let len = block.len() as u16;
+        zlib.push(if blocks.peek().is_none() { 1 } else { 0 });
+        zlib.extend_from_slice(&len.to_le_bytes());
+        zlib.extend_from_slice(&(!len).to_le_bytes());
+        zlib.extend_from_slice(block);
+    }
+    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+    let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8비트 RGBA
+    chunk(&mut png, b"IHDR", &ihdr);
+    chunk(&mut png, b"IDAT", &zlib);
+    chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+/// base64 인코딩 (표준 알파벳, 패딩 포함).
+#[allow(dead_code)]
+fn base64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for group in data.chunks(3) {
+        let b = [
+            group[0] as u32,
+            *group.get(1).unwrap_or(&0) as u32,
+            *group.get(2).unwrap_or(&0) as u32,
+        ];
+        let n = (b[0] << 16) | (b[1] << 8) | b[2];
+        out.push(TABLE[(n >> 18) as usize & 63] as char);
+        out.push(TABLE[(n >> 12) as usize & 63] as char);
+        out.push(if group.len() > 1 {
+            TABLE[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if group.len() > 2 {
+            TABLE[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// Win32 아이콘 추출 FFI. 구조체 레이아웃은 Win32 정의와 동일하게 맞췄다.
+#[cfg(windows)]
+mod win_icon {
+    use super::{base64_encode, encode_png_rgba};
+    use std::ffi::c_void;
+    use std::path::Path;
+
+    type Handle = *mut c_void;
+    type Hicon = Handle;
+    type Hbitmap = Handle;
+    type Hdc = Handle;
+    type Bool = i32;
+    type Dword = u32;
+    type Word = u16;
+    type Long = i32;
+    type Uint = u32;
+    type Lpcwstr = *const u16;
+
+    const SHGFI_ICON: Uint = 0x0000_0100;
+    const SHGFI_LARGEICON: Uint = 0x0000_0000;
+    const DIB_RGB_COLORS: Uint = 0;
+    const BI_RGB: Dword = 0;
+
+    #[repr(C)]
+    struct IconInfo {
+        f_icon: Bool,
+        x_hotspot: Dword,
+        y_hotspot: Dword,
+        hbm_mask: Hbitmap,
+        hbm_color: Hbitmap,
+    }
+
+    #[repr(C)]
+    struct Bitmap {
+        bm_type: Long,
+        bm_width: Long,
+        bm_height: Long,
+        bm_width_bytes: Long,
+        bm_planes: Word,
+        bm_bits_pixel: Word,
+        bm_bits: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct BitmapInfoHeader {
+        bi_size: Dword,
+        bi_width: Long,
+        bi_height: Long,
+        bi_planes: Word,
+        bi_bit_count: Word,
+        bi_compression: Dword,
+        bi_size_image: Dword,
+        bi_x_pels_per_meter: Long,
+        bi_y_pels_per_meter: Long,
+        bi_clr_used: Dword,
+        bi_clr_important: Dword,
+    }
+
+    #[repr(C)]
+    struct BitmapInfo {
+        bmi_header: BitmapInfoHeader,
+        bmi_colors: [u32; 1], // RGBQUAD 1개 자리
+    }
+
+    #[repr(C)]
+    struct ShFileInfoW {
+        h_icon: Hicon,
+        i_icon: i32,
+        dw_attributes: Dword,
+        sz_display_name: [u16; 260], // MAX_PATH
+        sz_type_name: [u16; 80],
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn PrivateExtractIconsW(
+            sz_file_name: Lpcwstr,
+            n_icon_index: i32,
+            cx_icon: i32,
+            cy_icon: i32,
+            phicon: *mut Hicon,
+            piconid: *mut Uint,
+            n_icons: Uint,
+            flags: Uint,
+        ) -> Uint;
+        fn ExtractIconExW(
+            lpsz_file: Lpcwstr,
+            n_icon_index: i32,
+            phicon_large: *mut Hicon,
+            phicon_small: *mut Hicon,
+            n_icons: Uint,
+        ) -> Uint;
+        fn SHGetFileInfoW(
+            psz_path: Lpcwstr,
+            dw_file_attributes: Dword,
+            psfi: *mut ShFileInfoW,
+            cb_file_info: Uint,
+            u_flags: Uint,
+        ) -> usize; // DWORD_PTR
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetIconInfo(h_icon: Hicon, piconinfo: *mut IconInfo) -> Bool;
+        fn DestroyIcon(h_icon: Hicon) -> Bool;
+        fn GetDC(h_wnd: Handle) -> Hdc;
+        fn ReleaseDC(h_wnd: Handle, h_dc: Hdc) -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn GetObjectW(h: Handle, c: i32, pv: *mut c_void) -> i32;
+        fn GetDIBits(
+            hdc: Hdc,
+            hbm: Hbitmap,
+            start: Uint,
+            c_lines: Uint,
+            lpv_bits: *mut c_void,
+            lpbmi: *mut BitmapInfo,
+            usage: Uint,
+        ) -> i32;
+        fn DeleteObject(ho: Handle) -> Bool;
+    }
+
+    /// HICON 소유권 래퍼 (Drop에서 DestroyIcon).
+    struct IconHandle(Hicon);
+    impl Drop for IconHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { DestroyIcon(self.0) };
+            }
+        }
+    }
+
+    /// HBITMAP 소유권 래퍼 (Drop에서 DeleteObject).
+    struct BitmapHandle(Hbitmap);
+    impl Drop for BitmapHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { DeleteObject(self.0) };
+            }
+        }
+    }
+
+    /// 화면 DC 래퍼 (Drop에서 ReleaseDC).
+    struct ScreenDc(Hdc);
+    impl ScreenDc {
+        fn new() -> Option<Self> {
+            let dc = unsafe { GetDC(std::ptr::null_mut()) };
+            if dc.is_null() {
+                None
+            } else {
+                Some(Self(dc))
+            }
+        }
+    }
+    impl Drop for ScreenDc {
+        fn drop(&mut self) {
+            unsafe { ReleaseDC(std::ptr::null_mut(), self.0) };
+        }
+    }
+
+    /// 파일에서 HICON 하나를 추출한다. 48x48을 우선 시도한다.
+    unsafe fn extract_hicon(wide_path: &[u16], index: i32, is_ico: bool) -> Option<Hicon> {
+        // 1) 원하는 크기(48x48)로 바로 추출
+        let mut hicon: Hicon = std::ptr::null_mut();
+        let mut icon_id: Uint = 0;
+        let count = PrivateExtractIconsW(
+            wide_path.as_ptr(),
+            index,
+            48,
+            48,
+            &mut hicon,
+            &mut icon_id,
+            1,
+            0,
+        );
+        if count >= 1 && !hicon.is_null() {
+            return Some(hicon);
+        }
+
+        // 2) 기본 큰 아이콘(보통 32x32) 추출
+        let mut large: Hicon = std::ptr::null_mut();
+        let mut small: Hicon = std::ptr::null_mut();
+        let count = ExtractIconExW(wide_path.as_ptr(), index, &mut large, &mut small, 1);
+        if count >= 1 && (!large.is_null() || !small.is_null()) {
+            if !large.is_null() {
+                if !small.is_null() {
+                    DestroyIcon(small);
+                }
+                return Some(large);
+            }
+            return Some(small);
+        }
+        // 실패했어도 핸들이 채워졌으면 누수 없이 정리한다.
+        if !large.is_null() {
+            DestroyIcon(large);
+        }
+        if !small.is_null() {
+            DestroyIcon(small);
+        }
+
+        // 3) .ico 파일 자체는 셸이 아이콘으로 돌려준다.
+        //    exe/dll에 쓰면 아이콘이 없을 때 기본 아이콘이 나와 글자 타일보다
+        //    오히려 헷갈리므로 .ico에만 쓴다.
+        if is_ico && index == 0 {
+            let mut info: ShFileInfoW = std::mem::zeroed();
+            let result = SHGetFileInfoW(
+                wide_path.as_ptr(),
+                0,
+                &mut info,
+                std::mem::size_of::<ShFileInfoW>() as Uint,
+                SHGFI_ICON | SHGFI_LARGEICON,
+            );
+            if result != 0 && !info.h_icon.is_null() {
+                return Some(info.h_icon);
+            }
+        }
+        None
+    }
+
+    /// 비트맵을 32bpp BGRA 픽셀로 읽는다 (위에서 아래 순서).
+    unsafe fn read_bitmap_bgra(dc: Hdc, bitmap: Hbitmap, width: i32, height: i32) -> Option<Vec<u8>> {
+        let mut info: BitmapInfo = std::mem::zeroed();
+        info.bmi_header.bi_size = std::mem::size_of::<BitmapInfoHeader>() as Dword;
+        info.bmi_header.bi_width = width;
+        info.bmi_header.bi_height = -height; // 음수 = top-down
+        info.bmi_header.bi_planes = 1;
+        info.bmi_header.bi_bit_count = 32;
+        info.bmi_header.bi_compression = BI_RGB;
+        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        let lines = GetDIBits(
+            dc,
+            bitmap,
+            0,
+            height as Uint,
+            pixels.as_mut_ptr() as *mut c_void,
+            &mut info,
+            DIB_RGB_COLORS,
+        );
+        if lines == height {
+            Some(pixels)
+        } else {
+            None
+        }
+    }
+
+    /// HICON을 RGBA 픽셀로 변환한다.
+    unsafe fn icon_pixels(hicon: Hicon) -> Option<(u32, u32, Vec<u8>)> {
+        let mut info: IconInfo = std::mem::zeroed();
+        if GetIconInfo(hicon, &mut info) == 0 {
+            return None;
+        }
+        // GetIconInfo가 만든 비트맵은 호출자가 해제해야 한다.
+        let _mask = BitmapHandle(info.hbm_mask);
+        let _color = BitmapHandle(info.hbm_color);
+        if info.hbm_color.is_null() {
+            return None; // 단색 아이콘은 글자 타일로 대체한다.
+        }
+
+        let mut bitmap: Bitmap = std::mem::zeroed();
+        let written = GetObjectW(
+            info.hbm_color,
+            std::mem::size_of::<Bitmap>() as i32,
+            &mut bitmap as *mut Bitmap as *mut c_void,
+        );
+        if written == 0 {
+            return None;
+        }
+        let (width, height) = (bitmap.bm_width, bitmap.bm_height);
+        if !(1..=256).contains(&width) || !(1..=256).contains(&height) {
+            return None;
+        }
+
+        let dc = ScreenDc::new()?;
+        let mut pixels = read_bitmap_bgra(dc.0, info.hbm_color, width, height)?;
+
+        // 알파가 전부 0인 구형 아이콘은 마스크(흰색=투명)로 투명도를 보정한다.
+        if pixels.chunks_exact(4).all(|px| px[3] == 0) {
+            match read_bitmap_bgra(dc.0, info.hbm_mask, width, height) {
+                Some(mask) => {
+                    for (px, mask_px) in pixels
+                        .chunks_exact_mut(4)
+                        .zip(mask.chunks_exact(4))
+                    {
+                        let transparent =
+                            mask_px[0] != 0 || mask_px[1] != 0 || mask_px[2] != 0;
+                        px[3] = if transparent { 0 } else { 255 };
+                    }
+                }
+                // 마스크를 못 읽으면 불투명하게라도 보여준다 (검은 배경 방지).
+                None => {
+                    for px in pixels.chunks_exact_mut(4) {
+                        px[3] = 255;
+                    }
+                }
+            }
+        }
+
+        // BGRA -> RGBA
+        for px in pixels.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+        Some((width as u32, height as u32, pixels))
+    }
+
+    /// 아이콘 파일에서 PNG data URL을 만든다. 실패하면 None.
+    pub fn extract_icon_data_url(path: &str, index: i32) -> Option<String> {
+        if !Path::new(path).is_file() {
+            return None;
+        }
+        let is_ico = Path::new(path)
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase() == "ico")
+            .unwrap_or(false);
+        let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+        let hicon = unsafe { extract_hicon(&wide, index, is_ico)? };
+        let icon = IconHandle(hicon);
+        let (width, height, rgba) = unsafe { icon_pixels(icon.0)? };
+        let png = encode_png_rgba(width, height, &rgba);
+        Some(format!("data:image/png;base64,{}", base64_encode(&png)))
+    }
 }
 
 /// %ProgramFiles% 같은 환경 변수를 펼친다.
@@ -1618,6 +2445,7 @@ fn main() {
             list_history,
             clear_history,
             check_update,
+            download_and_install_update,
             open_url,
             open_folder
         ])
