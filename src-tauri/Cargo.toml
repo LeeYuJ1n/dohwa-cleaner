@@ -1,0 +1,18 @@
+[package]
+name = "dohwa-cleaner"
+version = "0.1.0"
+edition = "2021"
+description = "도화가 CLEANER - 오픈소스 Windows 프로그램 삭제 도구"
+license = "MIT"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"
+trash = "5"

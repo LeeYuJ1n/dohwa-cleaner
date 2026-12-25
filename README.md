@@ -1,0 +1,50 @@
+# 도화가 CLEANER
+
+프로그램 삭제와 잔여 파일·레지스트리 정리를 한 번에 하는 오픈소스 Windows 정리 도구입니다.
+광고, 계정, 추적이 없습니다. (Windows 10/11 64비트, Rust + Tauri 2, MIT 라이선스)
+
+An open-source Windows uninstaller that removes programs and their leftovers.
+No ads, accounts, or tracking.
+
+## 기능 (v0.1.0, 삭제 전용)
+
+- 설치된 프로그램 목록 (이름/게시자/버전/설치일/크기/설치 위치), 검색·정렬·필터
+- 한 번에 최대 50개까지 선택해 일괄 삭제
+- 삭제 후 남은 폴더, 바로가기, 시작 프로그램, 레지스트리 검사와 정리
+  (신뢰도: 확실 / 보통 / 주의 — 주의 항목은 기본으로 선택되지 않음)
+- 삭제 기록과 레지스트리 백업 폴더 확인
+- 밝은/어두운 테마, 한국어/영어, GitHub 릴리스 업데이트 확인
+- NSIS 설치 파일과 포터블 exe 제공 (SHA256SUMS.txt 포함)
+
+## 속도 설계
+
+- 조용한 삭제가 가능한 프로그램은 10개까지 동시에 삭제합니다. (10개 고정)
+- MSI(MsiExec)와 창이 뜨는 제거 프로그램은 충돌과 클릭 혼란을 막기 위해 항상 1개씩 실행합니다.
+- 프로그램 목록은 레지스트리 4개 경로를 병렬로 읽고, 잔여 항목 검사와 삭제도 항목별로 병렬 처리합니다.
+
+## 안전 규칙
+
+- 삭제 전에 지울 목록을 반드시 보여주고 확인받습니다.
+- 삭제 명령은 프론트가 준 문자열을 믿지 않고, 레지스트리에서 다시 조회해 실행합니다.
+- 잔여 파일과 폴더는 기본적으로 휴지통으로 보냅니다. (설정에서 완전 삭제 선택 가능)
+- 레지스트리 키는 `.reg` 파일로 백업한 뒤에만 삭제합니다. 백업에 실패하면 삭제하지 않습니다.
+- 삭제 전 시스템 복원 지점 만들기가 기본으로 켜져 있습니다. 실패해도 삭제는 바로 진행됩니다.
+- Windows 시스템 구성요소는 기본으로 숨기고, 시스템 폴더와 보호된 레지스트리 키는 삭제를 막습니다.
+- 개인 파일(다운로드, 문서 등)은 자동으로 삭제하지 않습니다.
+
+## 빌드
+
+GitHub Actions의 `Build Windows app` 워크플로를 실행하거나 `v*` 태그를 푸시하면
+Windows 설치 파일과 포터블 exe를 만들어 릴리스에 올립니다.
+
+로컬에서 빌드하려면 Rust와 Tauri CLI가 필요하고, 아이콘을 먼저 복원해야 합니다.
+
+```powershell
+[IO.File]::WriteAllBytes("src-tauri/icons/icon.png", [Convert]::FromBase64String((Get-Content "src-tauri/icons/icon.png.b64" -Raw)))
+tauri icon src-tauri/icons/icon.png
+tauri build
+```
+
+## 라이선스
+
+MIT License. 자세한 내용은 [LICENSE](LICENSE)를 확인해주세요.
