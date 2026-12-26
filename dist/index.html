@@ -196,6 +196,82 @@
   .tool-row .grow{flex:1;min-width:0}
   .tool-sub{color:var(--muted);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .force-btn{margin-top:4px}
+
+  /* 뉴모피즘 테마 */
+  html[data-theme="neumorphism"]{
+    --bg:#f0f0f0; --surface:#f0f0f0; --surface2:#ececec; --text:#3c414b; --muted:#a5aab4;
+    --border:transparent; --accent:#32be78; --accent-hover:#2aa869; --accent-soft:#e9f0ee;
+    --ok:#12996a; --warn:#d98a00; --bad:#e05252;
+    --shadow:8px 8px 18px #d4d4d4,-8px -8px 18px #ffffff;
+    --pill:#f0f0f0; --pill-text:#5a5f69;
+    --neu:6px 6px 14px #d4d4d4,-6px -6px 14px #ffffff;
+    --neu-in:inset 5px 5px 12px #d4d4d4,inset -5px -5px 12px #ffffff;
+    --neu-text:#5a5f69;
+  }
+  html[data-theme="neumorphism"] body{color:var(--neu-text)}
+  html[data-theme="neumorphism"] h1,
+  html[data-theme="neumorphism"] h2,
+  html[data-theme="neumorphism"] .logo-name,
+  html[data-theme="neumorphism"] .prog-name,
+  html[data-theme="neumorphism"] .setting-name,
+  html[data-theme="neumorphism"] .tool-head h2,
+  html[data-theme="neumorphism"] .phase-head,
+  html[data-theme="neumorphism"] .progress-title,
+  html[data-theme="neumorphism"] .batch-info{color:var(--text)}
+  html[data-theme="neumorphism"] aside{background:#f0f0f0;border-right:0;box-shadow:var(--shadow);margin:18px 0 18px 18px;border-radius:28px}
+  html[data-theme="neumorphism"] .logo-mark{border:0;box-shadow:var(--neu)}
+  html[data-theme="neumorphism"] .logo-version{color:#f08c3c}
+  html[data-theme="neumorphism"] .nav-btn{background:#f0f0f0;color:var(--neu-text);box-shadow:var(--neu);margin-bottom:12px;justify-content:center;text-align:center}
+  html[data-theme="neumorphism"] .nav-btn:hover{color:var(--text)}
+  html[data-theme="neumorphism"] .nav-btn.active{background:linear-gradient(90deg,#3cdca0,#32be78);color:#fff;box-shadow:var(--neu)}
+  html[data-theme="neumorphism"] .nav-badge{background:#ff8c3c}
+  html[data-theme="neumorphism"] input:not([type="checkbox"]),
+  html[data-theme="neumorphism"] select{border:0;background:#f0f0f0;color:var(--neu-text);box-shadow:var(--neu-in)}
+  html[data-theme="neumorphism"] input:not([type="checkbox"]):focus,
+  html[data-theme="neumorphism"] select:focus{box-shadow:var(--neu-in),0 0 0 2px rgba(60,220,160,.45)}
+  html[data-theme="neumorphism"] .btn{border:0;background:#f0f0f0;color:var(--neu-text);box-shadow:var(--neu)}
+  html[data-theme="neumorphism"] .btn:hover{color:var(--text);border:0}
+  html[data-theme="neumorphism"] .btn:active:not(:disabled){box-shadow:var(--neu-in)}
+  html[data-theme="neumorphism"] .btn.primary{background:linear-gradient(90deg,#3cdca0,#32be78);color:#fff}
+  html[data-theme="neumorphism"] .btn.danger{background:linear-gradient(90deg,#ff6e5a,#ffaa3c);color:#fff}
+  html[data-theme="neumorphism"] .btn.primary:hover,
+  html[data-theme="neumorphism"] .btn.danger:hover{opacity:.92;color:#fff}
+  html[data-theme="neumorphism"] .card,
+  html[data-theme="neumorphism"] .phase-card,
+  html[data-theme="neumorphism"] .progress-wrap,
+  html[data-theme="neumorphism"] .modal{background:#f0f0f0;border:0;border-radius:28px;box-shadow:var(--shadow)}
+  html[data-theme="neumorphism"] .banner,
+  html[data-theme="neumorphism"] .update-banner{background:#f0f0f0;border:0;border-radius:24px;box-shadow:var(--neu)}
+  html[data-theme="neumorphism"] .row,
+  html[data-theme="neumorphism"] .tool-row,
+  html[data-theme="neumorphism"] .history-row,
+  html[data-theme="neumorphism"] .setting-row,
+  html[data-theme="neumorphism"] .phase-row,
+  html[data-theme="neumorphism"] .modal-list div{border-bottom-color:rgba(165,170,180,.18)}
+  html[data-theme="neumorphism"] .row-head{background:transparent}
+  html[data-theme="neumorphism"] .row:hover,
+  html[data-theme="neumorphism"] .tool-row:hover{background:rgba(255,255,255,.45)}
+  html[data-theme="neumorphism"] .row.selected{background:#e9f0ee}
+  html[data-theme="neumorphism"] .avatar{border:0;box-shadow:var(--neu)}
+  html[data-theme="neumorphism"] .avatar img{background:#f0f0f0}
+  html[data-theme="neumorphism"] .cell{font-weight:400}
+  html[data-theme="neumorphism"] .tag{border:0;background:#f0f0f0;box-shadow:var(--neu)}
+  html[data-theme="neumorphism"] input[type="checkbox"]:not(.switch input){
+    appearance:none;-webkit-appearance:none;width:30px;height:30px;border-radius:50%;
+    background:#f0f0f0;box-shadow:var(--neu);position:relative;flex:none}
+  html[data-theme="neumorphism"] input[type="checkbox"]:not(.switch input):checked::after{
+    content:"";position:absolute;inset:8px;border-radius:50%;
+    background:linear-gradient(135deg,#3cdca0,#32be78)}
+  html[data-theme="neumorphism"] .switch{width:64px;height:36px;flex-basis:64px}
+  html[data-theme="neumorphism"] .switch .track{background:#f0f0f0;border:0;box-shadow:var(--neu-in)}
+  html[data-theme="neumorphism"] .switch .thumb{top:3px;left:3px;width:30px;height:30px;background:#f0f0f0;box-shadow:4px 4px 10px rgba(0,0,0,.22),-3px -3px 8px #fff}
+  html[data-theme="neumorphism"] .switch input:checked ~ .track{background:linear-gradient(90deg,#ff6e5a,#ffb446);border:0;box-shadow:inset 4px 4px 10px rgba(0,0,0,.18)}
+  html[data-theme="neumorphism"] .switch input:checked ~ .thumb{left:31px;background:#f0f0f0}
+  html[data-theme="neumorphism"] .batch-bar{background:#f0f0f0;border-top:0;box-shadow:0 -8px 18px #d4d4d4}
+  html[data-theme="neumorphism"] .progress-track{background:#f0f0f0;box-shadow:var(--neu-in);height:14px}
+  html[data-theme="neumorphism"] .progress-fill{background:linear-gradient(90deg,#3cdca0,#32be78)}
+  html[data-theme="neumorphism"] .modal-list{background:#f0f0f0;border:0;box-shadow:var(--neu-in)}
+  html[data-theme="neumorphism"] .delete-screen{background:#f0f0f0}
 </style>
 </head>
 <body>
@@ -362,6 +438,7 @@
           <option value="light" data-i18n="themeLight">밝은 테마</option>
           <option value="dark" data-i18n="themeDark">어두운 테마</option>
           <option value="system" data-i18n="themeSystem">시스템 설정</option>
+          <option value="neumorphism" data-i18n="themeNeumorphism">뉴모피즘</option>
         </select>
       </div>
       <div class="setting-row">
@@ -454,7 +531,7 @@ const I18N = {
     setTrash:"잔여 파일은 휴지통으로 보내기", setTrashDesc:"끄면 잔여 파일과 폴더를 완전히 삭제해요.", setRegBackup:"레지스트리 백업 남기기", setRegBackupDesc:"삭제 전에 .reg 백업 파일을 남겨요. 끄면 백업 없이 삭제해요.",
     setQuiet:"조용한 삭제 시도",
     setQuietDesc:"창 없이 삭제할 수 있는 프로그램은 조용히 삭제해서 빠르게 진행해요.",
-    setTheme:"테마", themeLight:"밝은 테마", themeDark:"어두운 테마", themeSystem:"시스템 설정",
+    setTheme:"테마", themeLight:"밝은 테마", themeDark:"어두운 테마", themeSystem:"시스템 설정", themeNeumorphism:"뉴모피즘",
     setLanguage:"언어", setUpdate:"업데이트 확인", checkUpdate:"확인하기", download:"다운로드",
     restorePoint:"복원 지점", deleteSelected:"선택 삭제",
     loading:"불러오는 중이에요…", loadError:"프로그램 목록을 불러오지 못했어요.",
@@ -545,7 +622,7 @@ const I18N = {
     setTrashDesc:"When off, leftover files and folders are deleted permanently.", setRegBackup:"Keep registry backups", setRegBackupDesc:"Save .reg backup files before deleting. When off, deletes without backups.",
     setQuiet:"Try quiet uninstall",
     setQuietDesc:"Programs that support it are removed without windows, which is faster.",
-    setTheme:"Theme", themeLight:"Light", themeDark:"Dark", themeSystem:"System",
+    setTheme:"Theme", themeLight:"Light", themeDark:"Dark", themeSystem:"System", themeNeumorphism:"Neumorphism",
     setLanguage:"Language", setUpdate:"Check for updates", checkUpdate:"Check", download:"Download",
     restorePoint:"Restore point", deleteSelected:"Delete selected",
     loading:"Loading…", loadError:"Could not load the program list.",
@@ -635,7 +712,7 @@ const I18N = {
     setTrash:"将残留文件放入回收站", setTrashDesc:"关闭时，残留文件和文件夹将被永久删除。", setRegBackup:"保留注册表备份", setRegBackupDesc:"删除前保存 .reg 备份文件。关闭时不备份直接删除。",
     setQuiet:"尝试静默卸载",
     setQuietDesc:"支持的程序将不显示窗口直接删除，速度更快。",
-    setTheme:"主题", themeLight:"浅色主题", themeDark:"深色主题", themeSystem:"系统设置",
+    setTheme:"主题", themeLight:"浅色主题", themeDark:"深色主题", themeSystem:"系统设置", themeNeumorphism:"新拟态",
     setLanguage:"语言", setUpdate:"检查更新", checkUpdate:"检查", download:"下载",
     restorePoint:"还原点", deleteSelected:"删除所选",
     loading:"正在加载…", loadError:"无法加载程序列表。",
@@ -725,7 +802,7 @@ const I18N = {
     setTrash:"残留ファイルをゴミ箱へ送る", setTrashDesc:"オフにすると残留ファイルとフォルダーを完全に削除します。", setRegBackup:"レジストリのバックアップを残す", setRegBackupDesc:"削除前に .reg バックアップを保存します。オフにするとバックアップなしで削除します。",
     setQuiet:"静かな削除を試す",
     setQuietDesc:"対応プログラムはウィンドウなしで削除され、速く進みます。",
-    setTheme:"テーマ", themeLight:"明るいテーマ", themeDark:"暗いテーマ", themeSystem:"システム設定",
+    setTheme:"テーマ", themeLight:"明るいテーマ", themeDark:"暗いテーマ", themeSystem:"システム設定", themeNeumorphism:"ニューモーフィズム",
     setLanguage:"言語", setUpdate:"アップデート確認", checkUpdate:"確認する", download:"ダウンロード",
     restorePoint:"復元ポイント", deleteSelected:"選択を削除",
     loading:"読み込み中…", loadError:"プログラム一覧を読み込めませんでした。",
@@ -853,6 +930,10 @@ function saveSettings() {
   localStorage.setItem("dohwa-cleaner-settings", JSON.stringify(settings));
 }
 function applyTheme() {
+  if (settings.theme === "neumorphism") {
+    document.documentElement.dataset.theme = "neumorphism";
+    return;
+  }
   const dark = settings.theme === "dark" ||
     (settings.theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
   document.documentElement.dataset.theme = dark ? "dark" : "light";
