@@ -3310,6 +3310,31 @@ fn scan_leftovers_impl(
     {
         push_leftover(&mut out, &mut seen, item);
     }
+    // 상위 폴더가 목록에 있으면 그 아래 하위 파일/폴더는 중복이라 제거한다.
+    // (폴더 삭제로 충분하고, 하위 항목이 "이미 없음" 실패로 표시되는 것을 막는다)
+    let norm_fs = |path: &str| {
+        path.trim()
+            .trim_matches('"')
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase()
+    };
+    let folder_paths: Vec<String> = out
+        .iter()
+        .filter(|i| i.kind == "folder")
+        .map(|i| norm_fs(&i.path))
+        .collect();
+    out.retain(|item| {
+        if !matches!(item.kind.as_str(), "folder" | "file" | "shortcut") {
+            return true;
+        }
+        let item_path = norm_fs(&item.path);
+        !folder_paths.iter().any(|folder| {
+            item_path.len() > folder.len()
+                && item_path.starts_with(folder.as_str())
+                && item_path[folder.len()..].starts_with('\\')
+        })
+    });
     let rank = |c: &str| match c {
         "high" => 0,
         "medium" => 1,
@@ -3559,21 +3584,27 @@ fn export_registry_key(hive: &str, path: &str, backup_file: &Path) -> Result<(),
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let key_name = format!("{hive}\\{path}");
-    let out = std::process::Command::new("reg.exe")
-        .args([
-            "export",
-            &key_name,
-            &backup_file.to_string_lossy(),
-            "/y",
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("레지스트리 백업 실행 실패: {e}"))?;
-    if out.status.success() && backup_file.exists() {
-        Ok(())
-    } else {
-        Err("레지스트리 백업에 실패해서 삭제하지 않았어요.".into())
+    let backup_text = backup_file.to_string_lossy().to_string();
+    let run_export = |extra: Option<&str>| -> Result<bool, String> {
+        let mut args: Vec<&str> = vec!["export", &key_name, &backup_text, "/y"];
+        if let Some(flag) = extra {
+            args.push(flag);
+        }
+        let out = std::process::Command::new("reg.exe")
+            .args(&args)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("레지스트리 백업 실행 실패: {e}"))?;
+        Ok(out.status.success() && backup_file.exists())
+    };
+    if run_export(None)? {
+        return Ok(());
     }
+    // WOW6432Node 등 32비트 뷰 키는 /reg:32로 한 번 더 시도한다.
+    if run_export(Some("/reg:32"))? {
+        return Ok(());
+    }
+    Err("레지스트리 백업에 실패해서 삭제하지 않았어요.".into())
 }
 
 /// 항목 하나를 삭제한다. 성공하면 표시용 경로를 반환한다.
@@ -3594,17 +3625,39 @@ fn delete_one_item(
 
     match item.kind.as_str() {
         "folder" | "file" | "shortcut" => {
-            let path = validate_fs_delete(&item.path).map_err(fail)?;
-            if use_trash {
-                trash::delete(&path).map_err(|e| fail(format!("휴지통으로 보내기 실패: {e}")))?;
-            } else if path.is_dir() {
-                std::fs::remove_dir_all(&path)
-                    .map_err(|e| fail(format!("폴더 삭제 실패: {e}")))?;
-            } else {
-                std::fs::remove_file(&path)
-                    .map_err(|e| fail(format!("파일 삭제 실패: {e}")))?;
+            // 상위 폴더가 먼저 지워졌거나 이미 없으면 완료로 본다.
+            let raw_path = PathBuf::from(item.path.trim().trim_matches('"'));
+            let is_missing = |p: &Path| {
+                matches!(
+                    std::fs::symlink_metadata(p),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound
+                )
+            };
+            if is_missing(&raw_path) {
+                return Ok(item.path.clone());
             }
-            Ok(item.path.clone())
+            let path = match validate_fs_delete(&item.path) {
+                Ok(p) => p,
+                Err(e) => {
+                    if is_missing(&raw_path) {
+                        return Ok(item.path.clone());
+                    }
+                    return Err(fail(e));
+                }
+            };
+            let result = if use_trash {
+                trash::delete(&path).map_err(|e| format!("휴지통으로 보내기 실패: {e}"))
+            } else if path.is_dir() {
+                std::fs::remove_dir_all(&path).map_err(|e| format!("폴더 삭제 실패: {e}"))
+            } else {
+                std::fs::remove_file(&path).map_err(|e| format!("파일 삭제 실패: {e}"))
+            };
+            match result {
+                Ok(()) => Ok(item.path.clone()),
+                // 삭제 도중 상위 폴더와 함께 사라졌으면 완료로 본다.
+                Err(_) if is_missing(&path) => Ok(item.path.clone()),
+                Err(e) => Err(fail(e)),
+            }
         }
         "registry" => {
             let (hive_name, path) = item
@@ -3630,7 +3683,18 @@ fn delete_one_item(
                     sanitize_file_name(path.rsplit('\\').next().unwrap_or(path))
                 ));
                 // 백업 설정이 켜져 있으면 백업에 성공한 경우에만 삭제한다.
-                export_registry_key(hive_name, path, &backup_file).map_err(fail)?;
+                // 단, 그 사이 키가 사라졌으면 이미 삭제된 것으로 보고 완료 처리한다.
+                if let Err(e) = export_registry_key(hive_name, path, &backup_file) {
+                    let hive_check = if hive_name == "HKLM" {
+                        RegKey::predef(HKEY_LOCAL_MACHINE)
+                    } else {
+                        RegKey::predef(HKEY_CURRENT_USER)
+                    };
+                    if hive_check.open_subkey(path).is_err() {
+                        return Ok(item.path.clone());
+                    }
+                    return Err(fail(e));
+                }
             }
             let hive = if hive_name == "HKLM" {
                 RegKey::predef(HKEY_LOCAL_MACHINE)
@@ -3672,6 +3736,20 @@ fn delete_one_item(
             if !allowed {
                 return Err(fail("허용되지 않은 시작 프로그램 경로예요.".into()));
             }
+            {
+                let hive_check = if hive_name == "HKLM" {
+                    RegKey::predef(HKEY_LOCAL_MACHINE)
+                } else {
+                    RegKey::predef(HKEY_CURRENT_USER)
+                };
+                match hive_check.open_subkey(key_path) {
+                    Err(_) => return Ok(item.path.clone()),
+                    Ok(key) if key.get_raw_value(value_name).is_err() => {
+                        return Ok(item.path.clone());
+                    }
+                    _ => {}
+                }
+            }
             if let Some(backup_dir) = backup_dir {
                 let backup_file = backup_dir.join(format!(
                     "{:03}-startup-{}.reg",
@@ -3707,6 +3785,20 @@ fn delete_one_item(
                 .split_once("::")
                 .ok_or_else(|| fail("잘못된 레지스트리 값 경로예요.".into()))?;
             validate_registry_value_delete(hive_name, key_path).map_err(fail)?;
+            {
+                let hive_check = if hive_name == "HKLM" {
+                    RegKey::predef(HKEY_LOCAL_MACHINE)
+                } else {
+                    RegKey::predef(HKEY_CURRENT_USER)
+                };
+                match hive_check.open_subkey(key_path) {
+                    Err(_) => return Ok(item.path.clone()),
+                    Ok(key) if key.get_raw_value(value_name).is_err() => {
+                        return Ok(item.path.clone());
+                    }
+                    _ => {}
+                }
+            }
             if let Some(backup_dir) = backup_dir {
                 let backup_file = backup_dir.join(format!(
                     "{:03}-regvalue-{}.reg",
