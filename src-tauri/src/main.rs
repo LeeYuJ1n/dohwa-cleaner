@@ -1108,23 +1108,28 @@ mod win_icon {
         }
     }
 
-    /// 파일에서 HICON 하나를 추출한다. 48x48을 우선 시도한다.
+    /// 파일에서 HICON 하나를 추출한다. 선명하게 보이도록 큰 크기부터 시도한다.
     unsafe fn extract_hicon(wide_path: &[u16], index: i32, is_ico: bool) -> Option<Hicon> {
-        // 1) 원하는 크기(48x48)로 바로 추출
-        let mut hicon: Hicon = std::ptr::null_mut();
-        let mut icon_id: Uint = 0;
-        let count = PrivateExtractIconsW(
-            wide_path.as_ptr(),
-            index,
-            32,
-            32,
-            &mut hicon,
-            &mut icon_id,
-            1,
-            0,
-        );
-        if count >= 1 && !hicon.is_null() {
-            return Some(hicon);
+        // 1) 128x128부터 큰 크기 순으로 추출 (고해상도 화면에서도 선명하게)
+        for size in [128, 96, 64, 48, 32] {
+            let mut hicon: Hicon = std::ptr::null_mut();
+            let mut icon_id: Uint = 0;
+            let count = PrivateExtractIconsW(
+                wide_path.as_ptr(),
+                index,
+                size,
+                size,
+                &mut hicon,
+                &mut icon_id,
+                1,
+                0,
+            );
+            if count >= 1 && !hicon.is_null() {
+                return Some(hicon);
+            }
+            if !hicon.is_null() {
+                DestroyIcon(hicon);
+            }
         }
 
         // 2) 기본 큰 아이콘(보통 32x32) 추출
