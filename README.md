@@ -3,7 +3,10 @@
 프로그램 삭제와 잔여 파일·레지스트리 정리를 한 번에 하는 오픈소스 Windows 정리 도구입니다.
 광고, 계정, 추적이 없습니다. (Windows 10/11 64비트, Rust + Tauri 2, MIT 라이선스)
 
-An open-source Windows uninstaller that removes programs and all of their leftovers.
+An open-source Windows uninstaller that removes programs and all of their leftovers
+(services, scheduled tasks, firewall rules included), with force delete, install
+monitoring, Store app removal, startup management, browser extension removal,
+file shredding, and winget update checks.
 No ads, accounts, or tracking.
 
 ## 다운로드
@@ -12,15 +15,22 @@ No ads, accounts, or tracking.
 설치 파일(약 1MB)이나 포터블 exe(약 3MB)를 받을 수 있습니다. SHA256SUMS.txt로 무결성을 확인할 수 있어요.
 새 빌드가 나오면 프로그램 안에서 바로 업데이트할 수 있습니다.
 
-## 기능 (v0.1.0, 삭제 전용)
+## 기능 (v0.1.0)
 
 - 설치된 프로그램 목록 (실제 프로그램 아이콘, 이름/게시자/버전/설치일/크기/설치 위치), 검색·정렬·필터
 - 전체 선택으로 전부 선택해 일괄 삭제 (동시 삭제 10개 고정)
 - 삭제 전용 화면에서 1단계 프로그램 삭제와 2단계 잔여 파일 삭제를 따로 표시
-- 삭제가 끝나면 관련된 잔여 항목(남은 폴더, 바로가기, 시작 프로그램, 레지스트리)을
-  전부 함께 삭제
+- 삭제가 끝나면 관련된 잔여 항목(남은 폴더, 바로가기, 시작 프로그램, 레지스트리,
+  Windows 서비스, 예약 작업, 방화벽 규칙)을 전부 함께 삭제
+- 강제 삭제: 제거 프로그램이 없거나 깨진 프로그램도 실행 중인 프로세스를 종료하고
+  설치 폴더·레지스트리·서비스·예약 작업·방화벽 규칙까지 전부 삭제
+- 설치 모니터링: 설치 전후 차이를 기록해뒀다가 삭제할 때 기록된 폴더·레지스트리·
+  시작 프로그램까지 함께 삭제
 - 조용한 삭제가 창도 없이 실패하면 일반 삭제 창으로 자동 재시도
 - 삭제·설치 기록 (새로 설치된 프로그램도 기록에 남음), 레지스트리 백업 폴더 확인
+- 도구 메뉴: Windows 스토어 앱 삭제(시스템 핵심 앱 보호), 시작 프로그램 켜기/끄기,
+  Chrome/Edge 브라우저 확장 삭제, 파일 파쇄(무작위 데이터 3회 덮어쓰기),
+  winget 프로그램 업데이트 확인, 설치 모니터링 기록 관리
 - 밝은/어두운 테마, 한국어/영어/중국어/일본어, 프로그램 내 업데이트
 - NSIS 설치 파일과 포터블 exe 제공 (SHA256SUMS.txt 포함)
 

@@ -167,6 +167,18 @@
   .phase-path{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .phase-empty{color:var(--muted);padding:10px 2px;font-size:14px}
   .delete-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}
+
+  .tool-section{margin-bottom:26px}
+  .tool-head{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+  .tool-head h2{font-size:18px;margin:0}
+  .tool-head .spacer{flex:1}
+  .tool-desc{color:var(--muted);margin:0 0 12px;font-size:14px}
+  .tool-row{display:flex;align-items:center;gap:12px;padding:11px 16px;
+    border-bottom:1px solid var(--border)}
+  .tool-row:last-child{border-bottom:0}
+  .tool-row .grow{flex:1;min-width:0}
+  .tool-sub{color:var(--muted);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .force-btn{margin-top:4px}
 </style>
 </head>
 <body>
@@ -179,6 +191,7 @@
     </div>
   </div>
   <button class="nav-btn active" data-view="programs"><span class="nav-icon">🗑️</span><span data-i18n="navPrograms">프로그램 삭제</span></button>
+  <button class="nav-btn" data-view="tools"><span class="nav-icon">🧰</span><span data-i18n="navTools">도구</span></button>
   <button class="nav-btn" data-view="history"><span class="nav-icon">🕘</span><span data-i18n="navHistory">기록</span></button>
   <button class="nav-btn" data-view="settings"><span class="nav-icon">⚙️</span><span data-i18n="navSettings">설정</span><span class="nav-badge" id="updateBadge">NEW</span></button>
   <div class="update-banner" id="updateBanner" style="display:none">
@@ -221,10 +234,62 @@
         <option value="date" data-i18n="sortDate">최근 설치순</option>
       </select>
       <label class="check-label"><input type="checkbox" id="showSystemCheck"><span data-i18n="showSystem">시스템 항목 표시</span></label>
+      <button class="btn" id="monitorBtn" data-i18n="monitorInstall">설치 모니터링</button>
       <button class="btn" id="refreshBtn" data-i18n="refresh">새로고침</button>
     </div>
     <p class="summary-line" id="programSummary"></p>
     <div class="card" id="programCard"></div>
+  </section>
+
+
+  <!-- 도구 -->
+  <section class="view" id="view-tools">
+    <h1 data-i18n="toolsTitle">도구</h1>
+    <p class="subtitle" data-i18n="toolsSub">스토어 앱, 시작 프로그램, 브라우저 확장, 파일 파쇄, 업데이트 확인을 여기서 해요.</p>
+    <div class="banner" id="toolsBanner"></div>
+
+    <div class="tool-section">
+      <div class="tool-head"><h2 data-i18n="toolStore">Windows 스토어 앱</h2><span class="spacer"></span>
+        <button class="btn small" id="storeRefreshBtn" data-i18n="refresh">새로고침</button>
+        <button class="btn small danger" id="storeDeleteBtn" data-i18n="storeDeleteSelected">선택 삭제</button></div>
+      <p class="tool-desc" data-i18n="toolStoreDesc">Microsoft Store 앱을 골라서 삭제해요. 시스템 핵심 앱은 삭제할 수 없어요.</p>
+      <div class="card" id="storeCard"></div>
+    </div>
+
+    <div class="tool-section">
+      <div class="tool-head"><h2 data-i18n="toolStartup">시작 프로그램</h2><span class="spacer"></span>
+        <button class="btn small" id="startupRefreshBtn" data-i18n="refresh">새로고침</button></div>
+      <p class="tool-desc" data-i18n="toolStartupDesc">Windows 시작 시 자동으로 실행되는 프로그램을 켜고 끌 수 있어요.</p>
+      <div class="card" id="startupCard"></div>
+    </div>
+
+    <div class="tool-section">
+      <div class="tool-head"><h2 data-i18n="toolExtensions">브라우저 확장</h2><span class="spacer"></span>
+        <button class="btn small" id="extRefreshBtn" data-i18n="refresh">새로고침</button></div>
+      <p class="tool-desc" data-i18n="toolExtensionsDesc">Chrome/Edge 확장을 삭제해요. 폴더는 휴지통으로 보내요. 브라우저를 닫고 삭제하는 게 좋아요.</p>
+      <div class="card" id="extCard"></div>
+    </div>
+
+    <div class="tool-section">
+      <div class="tool-head"><h2 data-i18n="toolShred">파일 파쇄</h2><span class="spacer"></span>
+        <button class="btn small danger" id="shredBtn" data-i18n="shredPick">파일 선택해서 파쇄</button></div>
+      <p class="tool-desc" data-i18n="toolShredDesc">무작위 데이터로 3번 덮어쓴 뒤 삭제해요. 복구할 수 없어요.</p>
+      <div class="card" id="shredCard" style="display:none"></div>
+    </div>
+
+    <div class="tool-section">
+      <div class="tool-head"><h2 data-i18n="toolWinget">프로그램 업데이트 확인</h2><span class="spacer"></span>
+        <button class="btn small" id="wingetRefreshBtn" data-i18n="refresh">새로고침</button></div>
+      <p class="tool-desc" data-i18n="toolWingetDesc">winget으로 업데이트가 있는 프로그램을 찾아요.</p>
+      <div class="card" id="wingetCard"></div>
+    </div>
+
+    <div class="tool-section">
+      <div class="tool-head"><h2 data-i18n="toolMonitors">설치 모니터링 기록</h2><span class="spacer"></span>
+        <button class="btn small" id="monitorsRefreshBtn" data-i18n="refresh">새로고침</button></div>
+      <p class="tool-desc" data-i18n="toolMonitorsDesc">모니터링하며 설치한 프로그램은 삭제할 때 기록된 항목까지 함께 지워요.</p>
+      <div class="card" id="monitorsCard"></div>
+    </div>
   </section>
 
   <!-- 기록 -->
@@ -394,6 +459,49 @@ const I18N = {
     updateInstalling:"설치를 시작해요. 앱이 잠시 종료된 뒤 다시 열려요.",
     updateFailed:"업데이트에 실패했어요. {msg}", manualDownload:"수동 다운로드",
     deleteScreenTitle:"삭제 진행", phasePrograms:"1단계 · 프로그램 삭제", phaseLeftovers:"2단계 · 잔여 파일 삭제", leftoverWaiting:"프로그램 삭제가 끝나면 잔여 파일을 검사해요.", leftoverNone:"잔여 파일이 없어요.", backToList:"목록으로 돌아가기",
+    navTools:"도구",
+    monitorInstall:"설치 모니터링",
+    monitorRunning:"설치 파일을 고르면 모니터링하며 설치해요. 설치가 끝날 때까지 기다려주세요…",
+    monitorDone:"모니터링 완료: {name} (폴더 {paths}개, 레지스트리 {keys}개, 시작 프로그램 {startup}개 기록)",
+    monitorCancelled:"설치 모니터링을 취소했어요.",
+    forceDelete:"강제 삭제",
+    forceConfirmTitle:"강제 삭제",
+    forceConfirmBody:"⚠️ {name}을(를) 제거 프로그램 없이 강제로 삭제할까요? 실행 중인 프로세스를 종료하고 설치 폴더, 레지스트리, 서비스, 예약 작업, 방화벽 규칙까지 전부 지워요. 되돌리기 어려우니 깨진 프로그램에만 사용하세요.",
+    toolsTitle:"도구",
+    toolsSub:"스토어 앱, 시작 프로그램, 브라우저 확장, 파일 파쇄, 업데이트 확인을 여기서 해요.",
+    toolStore:"Windows 스토어 앱",
+    toolStoreDesc:"Microsoft Store 앱을 골라서 삭제해요. 시스템 핵심 앱은 삭제할 수 없어요.",
+    toolStartup:"시작 프로그램",
+    toolStartupDesc:"Windows 시작 시 자동으로 실행되는 프로그램을 켜고 끌 수 있어요.",
+    toolExtensions:"브라우저 확장",
+    toolExtensionsDesc:"Chrome/Edge 확장을 삭제해요. 폴더는 휴지통으로 보내요. 브라우저를 닫고 삭제하는 게 좋아요.",
+    toolShred:"파일 파쇄",
+    toolShredDesc:"무작위 데이터로 3번 덮어쓴 뒤 삭제해요. 복구할 수 없어요.",
+    shredPick:"파일 선택해서 파쇄",
+    shredConfirmTitle:"파일 파쇄",
+    shredConfirmBody:"아래 {n}개 파일을 파쇄할까요? 무작위 데이터로 3번 덮어쓰고 삭제해서 복구할 수 없어요.",
+    shredDone:"파쇄 완료: 성공 {ok}개, 실패 {fail}개",
+    toolWinget:"프로그램 업데이트 확인",
+    toolWingetDesc:"winget으로 업데이트가 있는 프로그램을 찾아요.",
+    toolMonitors:"설치 모니터링 기록",
+    toolMonitorsDesc:"모니터링하며 설치한 프로그램은 삭제할 때 기록된 항목까지 함께 지워요.",
+    deleteBtn:"삭제",
+    protectedTag:"시스템 핵심",
+    storeDeleteSelected:"선택 삭제",
+    storeConfirmBody:"선택한 스토어 앱 {n}개를 삭제할까요?",
+    extDeleteConfirm:"{name} 확장을 삭제할까요? 폴더는 휴지통으로 보내요.",
+    wingetCurrent:"현재 {v}",
+    wingetAvailable:"새 버전 {v}",
+    wingetUpgradeBtn:"업데이트",
+    wingetNone:"업데이트가 있는 프로그램이 없어요.",
+    wingetUpgrading:"업데이트 중…",
+    monitorsEmpty:"모니터링 기록이 없어요.",
+    monitorPaths:"폴더 {paths}개 · 레지스트리 {keys}개 · 시작 프로그램 {startup}개",
+    toolsEmpty:"표시할 항목이 없어요.",
+    actForce:"강제 삭제",
+    actStore:"스토어 앱 삭제",
+    actShred:"파일 파쇄",
+    actMonitor:"설치 모니터링",
     unknownPublisher:"게시자 없음", sizeUnknown:"-",
   },
   en: {
@@ -441,6 +549,49 @@ const I18N = {
     updateInstalling:"Starting installation. The app will close briefly and reopen.",
     updateFailed:"Update failed. {msg}", manualDownload:"Download manually",
     deleteScreenTitle:"Deletion progress", phasePrograms:"Step 1 · Uninstall programs", phaseLeftovers:"Step 2 · Delete leftover files", leftoverWaiting:"Leftovers are scanned after uninstalling finishes.", leftoverNone:"No leftover files.", backToList:"Back to list",
+    navTools:"Tools",
+    monitorInstall:"Monitor install",
+    monitorRunning:"Pick an installer to install with monitoring. Please wait until it finishes…",
+    monitorDone:"Monitoring done: {name} ({paths} folders, {keys} registry keys, {startup} startup items recorded)",
+    monitorCancelled:"Install monitoring cancelled.",
+    forceDelete:"Force delete",
+    forceConfirmTitle:"Force delete",
+    forceConfirmBody:"⚠️ Force-delete {name} without its uninstaller? Running processes are stopped and the install folder, registry, services, scheduled tasks, and firewall rules are all removed. Hard to undo — use only for broken programs.",
+    toolsTitle:"Tools",
+    toolsSub:"Store apps, startup programs, browser extensions, file shredding, and update checks.",
+    toolStore:"Windows Store apps",
+    toolStoreDesc:"Pick Microsoft Store apps to remove. Core system apps cannot be removed.",
+    toolStartup:"Startup programs",
+    toolStartupDesc:"Turn programs that run at Windows startup on or off.",
+    toolExtensions:"Browser extensions",
+    toolExtensionsDesc:"Remove Chrome/Edge extensions. Folders go to the Recycle Bin. Close the browser first.",
+    toolShred:"File shredder",
+    toolShredDesc:"Overwrite with random data 3 times, then delete. Cannot be recovered.",
+    shredPick:"Pick files to shred",
+    shredConfirmTitle:"Shred files",
+    shredConfirmBody:"Shred these {n} files? They are overwritten 3 times with random data and cannot be recovered.",
+    shredDone:"Shredding done: {ok} succeeded, {fail} failed",
+    toolWinget:"Program updates",
+    toolWingetDesc:"Find programs with updates via winget.",
+    toolMonitors:"Install monitoring records",
+    toolMonitorsDesc:"Programs installed with monitoring are removed together with their recorded items.",
+    deleteBtn:"Delete",
+    protectedTag:"Core system",
+    storeDeleteSelected:"Delete selected",
+    storeConfirmBody:"Delete the {n} selected Store apps?",
+    extDeleteConfirm:"Delete the {name} extension? Its folder goes to the Recycle Bin.",
+    wingetCurrent:"Current {v}",
+    wingetAvailable:"New {v}",
+    wingetUpgradeBtn:"Update",
+    wingetNone:"No programs have updates.",
+    wingetUpgrading:"Updating…",
+    monitorsEmpty:"No monitoring records.",
+    monitorPaths:"{paths} folders · {keys} registry keys · {startup} startup items",
+    toolsEmpty:"Nothing to show.",
+    actForce:"Force delete",
+    actStore:"Store app removal",
+    actShred:"File shredding",
+    actMonitor:"Install monitoring",
     unknownPublisher:"Unknown publisher", sizeUnknown:"-",
   },
   zh: {
@@ -487,6 +638,49 @@ const I18N = {
     updateInstalling:"正在开始安装。程序将短暂关闭后重新打开。",
     updateFailed:"更新失败。{msg}", manualDownload:"手动下载",
     deleteScreenTitle:"删除进度", phasePrograms:"第1步 · 卸载程序", phaseLeftovers:"第2步 · 删除残留文件", leftoverWaiting:"卸载完成后将检查残留文件。", leftoverNone:"没有残留文件。", backToList:"返回列表",
+    navTools:"工具",
+    monitorInstall:"安装监控",
+    monitorRunning:"选择安装文件后将监控安装。请等待安装完成…",
+    monitorDone:"监控完成：{name}（记录文件夹 {paths} 个、注册表 {keys} 个、启动项 {startup} 个）",
+    monitorCancelled:"已取消安装监控。",
+    forceDelete:"强制删除",
+    forceConfirmTitle:"强制删除",
+    forceConfirmBody:"⚠️ 不使用卸载程序强制删除 {name} 吗？将结束正在运行的进程，并删除安装文件夹、注册表、服务、计划任务和防火墙规则。难以撤销，仅用于损坏的程序。",
+    toolsTitle:"工具",
+    toolsSub:"在这里处理商店应用、启动程序、浏览器扩展、文件粉碎和更新检查。",
+    toolStore:"Windows 商店应用",
+    toolStoreDesc:"选择要删除的 Microsoft Store 应用。系统核心应用无法删除。",
+    toolStartup:"启动程序",
+    toolStartupDesc:"可以开启或关闭 Windows 启动时自动运行的程序。",
+    toolExtensions:"浏览器扩展",
+    toolExtensionsDesc:"删除 Chrome/Edge 扩展。文件夹将放入回收站。建议先关闭浏览器。",
+    toolShred:"文件粉碎",
+    toolShredDesc:"用随机数据覆盖 3 次后删除，无法恢复。",
+    shredPick:"选择文件粉碎",
+    shredConfirmTitle:"文件粉碎",
+    shredConfirmBody:"要粉碎以下 {n} 个文件吗？将用随机数据覆盖 3 次并删除，无法恢复。",
+    shredDone:"粉碎完成：成功 {ok} 个，失败 {fail} 个",
+    toolWinget:"程序更新检查",
+    toolWingetDesc:"通过 winget 查找有更新的程序。",
+    toolMonitors:"安装监控记录",
+    toolMonitorsDesc:"监控安装的程序在删除时会连同记录的项目一起删除。",
+    deleteBtn:"删除",
+    protectedTag:"系统核心",
+    storeDeleteSelected:"删除所选",
+    storeConfirmBody:"要删除所选的 {n} 个商店应用吗？",
+    extDeleteConfirm:"要删除 {name} 扩展吗？文件夹将放入回收站。",
+    wingetCurrent:"当前 {v}",
+    wingetAvailable:"新版本 {v}",
+    wingetUpgradeBtn:"更新",
+    wingetNone:"没有可更新的程序。",
+    wingetUpgrading:"更新中…",
+    monitorsEmpty:"没有监控记录。",
+    monitorPaths:"文件夹 {paths} 个 · 注册表 {keys} 个 · 启动项 {startup} 个",
+    toolsEmpty:"没有可显示的项目。",
+    actForce:"强制删除",
+    actStore:"商店应用删除",
+    actShred:"文件粉碎",
+    actMonitor:"安装监控",
     unknownPublisher:"无发布者", sizeUnknown:"-",
   },
   ja: {
@@ -533,6 +727,49 @@ const I18N = {
     updateInstalling:"インストールを開始します。アプリが少し終了したあと再び開きます。",
     updateFailed:"アップデートに失敗しました。{msg}", manualDownload:"手動ダウンロード",
     deleteScreenTitle:"削除の進行", phasePrograms:"1段階 · プログラム削除", phaseLeftovers:"2段階 · 残留ファイル削除", leftoverWaiting:"プログラム削除が終わったら残留ファイルを検査します。", leftoverNone:"残留ファイルはありません。", backToList:"一覧に戻る",
+    navTools:"ツール",
+    monitorInstall:"インストール監視",
+    monitorRunning:"インストールファイルを選ぶと監視しながらインストールします。終わるまでお待ちください…",
+    monitorDone:"監視完了: {name}（フォルダー {paths} 個、レジストリ {keys} 個、スタートアップ {startup} 個を記録）",
+    monitorCancelled:"インストール監視をキャンセルしました。",
+    forceDelete:"強制削除",
+    forceConfirmTitle:"強制削除",
+    forceConfirmBody:"⚠️ {name} を削除プログラムなしで強制削除しますか？実行中のプロセスを終了し、インストールフォルダー、レジストリ、サービス、予約タスク、ファイアウォール規則まですべて消します。戻しにくいので、壊れたプログラムにだけ使ってください。",
+    toolsTitle:"ツール",
+    toolsSub:"ストアアプリ、スタートアップ、ブラウザ拡張、ファイル破砕、アップデート確認をここで行います。",
+    toolStore:"Windows ストアアプリ",
+    toolStoreDesc:"Microsoft Store アプリを選んで削除します。システム核心アプリは削除できません。",
+    toolStartup:"スタートアップ",
+    toolStartupDesc:"Windows 起動時に自動実行されるプログラムをオン/オフできます。",
+    toolExtensions:"ブラウザ拡張",
+    toolExtensionsDesc:"Chrome/Edge 拡張を削除します。フォルダーはゴミ箱へ送ります。ブラウザを閉じてからがおすすめです。",
+    toolShred:"ファイル破砕",
+    toolShredDesc:"ランダムデータで3回上書きしてから削除します。復旧できません。",
+    shredPick:"ファイルを選んで破砕",
+    shredConfirmTitle:"ファイル破砕",
+    shredConfirmBody:"以下の {n} 個のファイルを破砕しますか？ランダムデータで3回上書きして削除するため復旧できません。",
+    shredDone:"破砕完了: 成功 {ok} 個、失敗 {fail} 個",
+    toolWinget:"プログラム更新確認",
+    toolWingetDesc:"winget で更新があるプログラムを探します。",
+    toolMonitors:"インストール監視記録",
+    toolMonitorsDesc:"監視してインストールしたプログラムは、削除時に記録された項目まで一緒に消えます。",
+    deleteBtn:"削除",
+    protectedTag:"システム核心",
+    storeDeleteSelected:"選択を削除",
+    storeConfirmBody:"選択したストアアプリ {n} 個を削除しますか？",
+    extDeleteConfirm:"{name} 拡張を削除しますか？フォルダーはゴミ箱へ送ります。",
+    wingetCurrent:"現在 {v}",
+    wingetAvailable:"新バージョン {v}",
+    wingetUpgradeBtn:"アップデート",
+    wingetNone:"更新があるプログラムはありません。",
+    wingetUpgrading:"アップデート中…",
+    monitorsEmpty:"監視記録がありません。",
+    monitorPaths:"フォルダー {paths} 個 · レジストリ {keys} 個 · スタートアップ {startup} 個",
+    toolsEmpty:"表示する項目がありません。",
+    actForce:"強制削除",
+    actStore:"ストアアプリ削除",
+    actShred:"ファイル破砕",
+    actMonitor:"インストール監視",
     unknownPublisher:"発行者なし", sizeUnknown:"-",
   },
 };
@@ -563,6 +800,7 @@ const state = {
   updateUrl: null,
   updateVersion: null,
   updating: false,
+  toolsLoaded: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -675,7 +913,7 @@ function renderPrograms() {
       <span class="cell">${esc(p.version || "-")}</span>
       <span class="cell">${esc(p.install_date || "-")}</span>
       <span class="cell">${formatSize(p.size_kb)}</span>
-      <span class="row-status" style="text-align:right">${statusHtml(p)}</span>
+      <span class="row-status" style="text-align:right">${statusHtml(p)}${state.batch ? "" : `<div><button class="btn small danger force-btn" data-id="${esc(p.id)}">${t("forceDelete")}</button></div>`}</span>
     </div>`;
   }
   card.innerHTML = html;
@@ -699,6 +937,11 @@ function renderPrograms() {
       renderPrograms();
     });
   });
+  card.querySelectorAll(".force-btn").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const program = state.programs.find((x) => x.id === btn.dataset.id);
+      if (program) runForceDelete(program);
+    }));
   updateSummary(list);
   updateBatchBar();
 }
@@ -839,6 +1082,7 @@ $("deleteScreenCancel").addEventListener("click", () => {
 });
 $("deleteScreenClose").addEventListener("click", () => {
   $("deleteScreen").classList.remove("show");
+  loadPrograms();
 });
 
 async function runBatch(programs, useRestorePoint) {
@@ -955,64 +1199,7 @@ async function runBatch(programs, useRestorePoint) {
   let leftoverMsg = "";
   const succeeded = batch.results.filter((r) => r.result.success).map((r) => r.program);
   if (succeeded.length) {
-    $("progressTitle").textContent = t("autoLeftoverScanning");
-    $("progressNote").textContent = "";
-    try {
-      const found = await collectLeftovers(succeeded);
-      const autoItems = found;
-      const remainItems = [];
-      let deletedCount = 0;
-      let failedItems = [];
-      const leftoverStates = autoItems.map(() => "waiting");
-      renderDeleteScreenLeftovers(autoItems, leftoverStates);
-      if (autoItems.length) {
-        const allDeleted = [];
-        const allFailed = [];
-        let backupDir = null;
-        for (let start = 0; start < autoItems.length; start += 5) {
-          const chunk = autoItems.slice(start, start + 5);
-          chunk.forEach((_, j) => { leftoverStates[start + j] = "running"; });
-          renderDeleteScreenLeftovers(autoItems, leftoverStates);
-          const result = await invoke("delete_leftovers", {
-            items: chunk.map((i) => ({ kind: i.kind, path: i.path })),
-            useTrash: settings.useTrash,
-          });
-          allDeleted.push(...result.deleted);
-          allFailed.push(...result.failed);
-          if (!backupDir && result.backup_dir) backupDir = result.backup_dir;
-          const failedPaths = new Set(result.failed.map((f) => f.path.toLowerCase()));
-          chunk.forEach((item, j) => {
-            leftoverStates[start + j] =
-              failedPaths.has(item.path.toLowerCase()) ? "failed" : "done";
-          });
-          renderDeleteScreenLeftovers(autoItems, leftoverStates);
-        }
-        deletedCount = allDeleted.length;
-        const failedPaths = new Set(allFailed.map((f) => f.path.toLowerCase()));
-        failedItems = autoItems.filter((i) => failedPaths.has(i.path.toLowerCase()));
-        invoke("add_history", { entry: {
-          action: "leftovers",
-          target: autoItems.map((i) => i.label).join(", "),
-          result: allFailed.length === 0 ? "성공" : "일부 실패",
-          detail: `프로그램 삭제와 함께 자동 정리: 성공 ${allDeleted.length}개, 실패 ${allFailed.length}개` +
-            (allFailed.length
-              ? " / " + allFailed.map((f) => `${f.path}: ${f.error}`).join(" / ")
-              : ""),
-          backup_dir: backupDir,
-        }}).catch(() => {});
-      }
-      leftoverMsg = " " + t("autoLeftoverDone", {
-        ok: deletedCount,
-        failNote: failedItems.length
-          ? t("autoLeftoverFailNote", { fail: failedItems.length }) : "",
-        remainNote: remainItems.length
-          ? t("autoLeftoverRemainNote", { remain: remainItems.length }) : "",
-      });
-    } catch (e) {
-      leftoverMsg = " " + String(e && e.message || e);
-      $("phaseLeftoversList").innerHTML =
-        `<div class="phase-empty">${esc(String(e && e.message || e))}</div>`;
-    }
+    leftoverMsg = await deleteLeftoversForPrograms(succeeded);
   } else {
     renderDeleteScreenLeftovers([], []);
   }
@@ -1049,6 +1236,366 @@ $("deleteSelectedBtn").addEventListener("click", async () => {
   runBatch(programs, $("batchRestoreCheck").checked);
 });
 
+
+// ---------------------------------------------------------------------------
+// 강제 삭제: 제거 프로그램 없이 프로세스 종료 후 잔여 전체 삭제
+// ---------------------------------------------------------------------------
+async function runForceDelete(program) {
+  if (state.batch) return;
+  const confirmed = await showModal(
+    t("forceConfirmTitle"),
+    esc(t("forceConfirmBody", { name: program.name })),
+    t("forceDelete"),
+  );
+  if (!confirmed) return;
+
+  state.batch = { finished: 0, total: 1, queue: [], running: new Map(),
+    results: [], cancelled: false, cancel: () => {} };
+  state.status.set(program.id, { state: "running", message: "" });
+  renderPrograms();
+  openDeleteScreen([program]);
+  $("deleteScreenCancel").style.display = "none";
+
+  if (settings.restorePoint) {
+    $("deleteScreenSub").textContent = t("restoreCreating");
+    try {
+      const r = await invoke("create_restore_point",
+        { description: "도화가 CLEANER 강제 삭제 전" });
+      $("deleteScreenSub").textContent =
+        r.success ? r.message : t("restoreFailedProceed");
+    } catch (e) {
+      $("deleteScreenSub").textContent = t("restoreFailedProceed");
+    }
+  }
+
+  let ok = false;
+  let message = "";
+  try {
+    const prep = await invoke("force_prepare", { id: program.id });
+    message = prep.message;
+    // 백엔드가 다시 조회한 정보로 잔여 검사를 한다.
+    const target = { ...program, name: prep.name || program.name,
+      publisher: prep.publisher || program.publisher,
+      install_location: prep.install_location || program.install_location };
+    state.status.set(program.id, { state: "done", message });
+    state.batch.finished = 1;
+    updateRowStatus(program);
+    const leftoverMsg = await deleteLeftoversForPrograms([target]);
+    ok = true;
+    $("deleteScreenSub").textContent = message + leftoverMsg;
+  } catch (e) {
+    message = String(e && e.message || e);
+    state.status.set(program.id, { state: "failed", message });
+    state.batch.finished = 1;
+    updateRowStatus(program);
+    renderDeleteScreenLeftovers([], []);
+    $("deleteScreenSub").textContent = message;
+  }
+  invoke("add_history", { entry: {
+    action: "force", target: program.name,
+    result: ok ? "성공" : "실패", detail: message, backup_dir: null,
+  }}).catch(() => {});
+  state.batch = null;
+  state.selected.delete(program.id);
+  $("deleteScreenClose").style.display = "";
+  renderPrograms();
+}
+
+// 성공한 프로그램들의 잔여 항목을 검사해 삭제 전용 화면 2단계로 보여주며 삭제한다.
+async function deleteLeftoversForPrograms(programs) {
+  $("progressTitle").textContent = t("autoLeftoverScanning");
+  $("progressNote").textContent = "";
+  try {
+    const autoItems = await collectLeftovers(programs);
+    let deletedCount = 0;
+    let failedItems = [];
+    const leftoverStates = autoItems.map(() => "waiting");
+    renderDeleteScreenLeftovers(autoItems, leftoverStates);
+    if (autoItems.length) {
+      const allDeleted = [];
+      const allFailed = [];
+      let backupDir = null;
+      for (let start = 0; start < autoItems.length; start += 5) {
+        const chunk = autoItems.slice(start, start + 5);
+        chunk.forEach((_, j) => { leftoverStates[start + j] = "running"; });
+        renderDeleteScreenLeftovers(autoItems, leftoverStates);
+        const result = await invoke("delete_leftovers", {
+          items: chunk.map((i) => ({ kind: i.kind, path: i.path })),
+          useTrash: settings.useTrash,
+        });
+        allDeleted.push(...result.deleted);
+        allFailed.push(...result.failed);
+        if (!backupDir && result.backup_dir) backupDir = result.backup_dir;
+        const failedPaths = new Set(result.failed.map((f) => f.path.toLowerCase()));
+        chunk.forEach((item, j) => {
+          leftoverStates[start + j] =
+            failedPaths.has(item.path.toLowerCase()) ? "failed" : "done";
+        });
+        renderDeleteScreenLeftovers(autoItems, leftoverStates);
+      }
+      deletedCount = allDeleted.length;
+      const failedPaths = new Set(allFailed.map((f) => f.path.toLowerCase()));
+      failedItems = autoItems.filter((i) => failedPaths.has(i.path.toLowerCase()));
+      invoke("add_history", { entry: {
+        action: "leftovers",
+        target: autoItems.map((i) => i.label).join(", "),
+        result: allFailed.length === 0 ? "성공" : "일부 실패",
+        detail: `프로그램 삭제와 함께 자동 정리: 성공 ${allDeleted.length}개, 실패 ${allFailed.length}개` +
+          (allFailed.length
+            ? " / " + allFailed.map((f) => `${f.path}: ${f.error}`).join(" / ")
+            : ""),
+        backup_dir: backupDir,
+      }}).catch(() => {});
+    }
+    return " " + t("autoLeftoverDone", {
+      ok: deletedCount,
+      failNote: failedItems.length
+        ? t("autoLeftoverFailNote", { fail: failedItems.length }) : "",
+      remainNote: "",
+    });
+  } catch (e) {
+    $("phaseLeftoversList").innerHTML =
+      `<div class="phase-empty">${esc(String(e && e.message || e))}</div>`;
+    return " " + String(e && e.message || e);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 설치 모니터링
+// ---------------------------------------------------------------------------
+async function runMonitorInstall() {
+  const btn = $("monitorBtn");
+  btn.disabled = true;
+  showBanner("programBanner", "warn", esc(t("monitorRunning")));
+  try {
+    const record = await invoke("monitor_install");
+    if (!record) {
+      showBanner("programBanner", "warn", esc(t("monitorCancelled")));
+      return;
+    }
+    invoke("add_history", { entry: {
+      action: "monitor", target: record.program_name, result: "성공",
+      detail: `폴더 ${record.paths.length}개, 레지스트리 ${record.registry_keys.length}개, 시작 프로그램 ${record.startup_values.length}개 기록`,
+      backup_dir: null,
+    }}).catch(() => {});
+    state.toolsLoaded = false;
+    await loadPrograms();
+    showBanner("programBanner", "ok", esc(t("monitorDone", {
+      name: record.program_name,
+      paths: record.paths.length,
+      keys: record.registry_keys.length,
+      startup: record.startup_values.length,
+    })));
+  } catch (e) {
+    showBanner("programBanner", "err", esc(String(e && e.message || e)));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 도구 화면
+// ---------------------------------------------------------------------------
+function toolsError(e) {
+  showBanner("toolsBanner", "err", esc(String(e && e.message || e)));
+}
+function emptyCard(card, key) {
+  card.innerHTML = `<div class="empty">${esc(t(key || "toolsEmpty"))}</div>`;
+}
+function loadingCard(card) {
+  card.innerHTML = `<div class="empty">🔄 ${esc(t("loading"))}</div>`;
+}
+
+async function loadStoreApps() {
+  const card = $("storeCard");
+  loadingCard(card);
+  try {
+    const apps = await invoke("list_store_apps");
+    if (!apps.length) { emptyCard(card); return; }
+    card.innerHTML = apps.map((a) => `
+      <div class="tool-row">
+        <input type="checkbox" class="store-check" value="${esc(a.package_full_name)}"
+          data-name="${esc(a.name)}" ${a.removable ? "" : "disabled"}>
+        <span class="grow"><div class="prog-name">${esc(a.name)}${a.warning ? `<span class="tag">${t("protectedTag")}</span>` : ""}</div>
+        <div class="tool-sub">${esc(a.publisher || "")}</div></span>
+        <span class="cell">${esc(a.version || "-")}</span>
+      </div>`).join("");
+  } catch (e) { emptyCard(card); toolsError(e); }
+}
+
+async function deleteSelectedStoreApps() {
+  const checked = [...document.querySelectorAll(".store-check:checked")];
+  if (!checked.length) return;
+  const confirmed = await showModal(t("toolStore"),
+    esc(t("storeConfirmBody", { n: checked.length })), t("deleteBtn"));
+  if (!confirmed) return;
+  let ok = 0;
+  const failures = [];
+  for (const box of checked) {
+    try {
+      await invoke("remove_store_app", { packageFullName: box.value });
+      ok += 1;
+      invoke("add_history", { entry: {
+        action: "store", target: box.dataset.name, result: "성공",
+        detail: box.value, backup_dir: null,
+      }}).catch(() => {});
+    } catch (e) {
+      failures.push(`${box.dataset.name}: ${String(e && e.message || e)}`);
+    }
+  }
+  showBanner("toolsBanner", failures.length ? "warn" : "ok",
+    esc(t("batchDone", { ok, fail: failures.length, reboot: "" }) +
+      (failures.length ? " " + failures.join(" / ") : "")));
+  loadStoreApps();
+}
+
+async function loadStartupItems() {
+  const card = $("startupCard");
+  loadingCard(card);
+  try {
+    const items = await invoke("list_startup_items");
+    if (!items.length) { emptyCard(card); return; }
+    card.innerHTML = items.map((i) => `
+      <div class="tool-row">
+        <span class="grow"><div class="prog-name">${esc(i.name)}</div>
+        <div class="tool-sub">${esc(i.command)}</div></span>
+        <label class="switch"><input type="checkbox" class="startup-toggle"
+          data-id="${esc(i.id)}" ${i.enabled ? "checked" : ""}>
+          <span class="track"></span><span class="thumb"></span></label>
+      </div>`).join("");
+    card.querySelectorAll(".startup-toggle").forEach((box) =>
+      box.addEventListener("change", async () => {
+        box.disabled = true;
+        try {
+          await invoke("set_startup_enabled",
+            { id: box.dataset.id, enabled: box.checked });
+        } catch (e) {
+          toolsError(e);
+        }
+        loadStartupItems();
+      }));
+  } catch (e) { emptyCard(card); toolsError(e); }
+}
+
+async function loadExtensions() {
+  const card = $("extCard");
+  loadingCard(card);
+  try {
+    const exts = await invoke("list_browser_extensions");
+    if (!exts.length) { emptyCard(card); return; }
+    card.innerHTML = exts.map((x) => `
+      <div class="tool-row">
+        <span class="grow"><div class="prog-name">${esc(x.name)}</div>
+        <div class="tool-sub">${esc(x.browser)} · ${esc(x.profile)} · ${esc(x.id)}</div></span>
+        <span class="cell">${esc(x.version || "-")}</span>
+        <button class="btn small danger ext-delete" data-path="${esc(x.path)}"
+          data-name="${esc(x.name)}">${t("deleteBtn")}</button>
+      </div>`).join("");
+    card.querySelectorAll(".ext-delete").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        const confirmed = await showModal(t("toolExtensions"),
+          esc(t("extDeleteConfirm", { name: btn.dataset.name })), t("deleteBtn"));
+        if (!confirmed) return;
+        try {
+          await invoke("delete_browser_extension", { path: btn.dataset.path });
+        } catch (e) { toolsError(e); }
+        loadExtensions();
+      }));
+  } catch (e) { emptyCard(card); toolsError(e); }
+}
+
+async function runShred() {
+  let paths;
+  try {
+    paths = await invoke("pick_files_for_shred");
+  } catch (e) { toolsError(e); return; }
+  if (!paths.length) return;
+  const listHtml = paths.map((p) => `<div>• ${esc(p)}</div>`).join("");
+  const confirmed = await showModal(t("shredConfirmTitle"),
+    `${esc(t("shredConfirmBody", { n: paths.length }))}<div class="modal-list">${listHtml}</div>`,
+    t("deleteBtn"));
+  if (!confirmed) return;
+  try {
+    const result = await invoke("shred_files", { paths });
+    const card = $("shredCard");
+    card.style.display = "";
+    card.innerHTML =
+      result.deleted.map((p) => `<div class="tool-row"><span class="grow">${esc(p)}</span><span class="status done">✅ ${t("stDone")}</span></div>`).join("") +
+      result.failed.map((f) => `<div class="tool-row"><span class="grow">${esc(f.path)}<div class="tool-sub">${esc(f.error)}</div></span><span class="status failed">❌ ${t("stFailed")}</span></div>`).join("");
+    showBanner("toolsBanner", result.failed.length ? "warn" : "ok",
+      esc(t("shredDone", { ok: result.deleted.length, fail: result.failed.length })));
+    invoke("add_history", { entry: {
+      action: "shred", target: paths.join(", "),
+      result: result.failed.length === 0 ? "성공" : "일부 실패",
+      detail: `성공 ${result.deleted.length}개, 실패 ${result.failed.length}개`,
+      backup_dir: null,
+    }}).catch(() => {});
+  } catch (e) { toolsError(e); }
+}
+
+async function loadWinget() {
+  const card = $("wingetCard");
+  loadingCard(card);
+  try {
+    const upgrades = await invoke("list_winget_upgrades");
+    if (!upgrades.length) { emptyCard(card, "wingetNone"); return; }
+    card.innerHTML = upgrades.map((u) => `
+      <div class="tool-row">
+        <span class="grow"><div class="prog-name">${esc(u.name)}</div>
+        <div class="tool-sub">${esc(u.id)} · ${esc(t("wingetCurrent", { v: u.current }))} → ${esc(t("wingetAvailable", { v: u.available }))}</div></span>
+        <button class="btn small primary winget-upgrade" data-id="${esc(u.id)}">${t("wingetUpgradeBtn")}</button>
+      </div>`).join("");
+    card.querySelectorAll(".winget-upgrade").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        btn.textContent = t("wingetUpgrading");
+        try {
+          const msg = await invoke("upgrade_winget_package", { id: btn.dataset.id });
+          showBanner("toolsBanner", "ok", esc(msg));
+        } catch (e) { toolsError(e); }
+        loadWinget();
+      }));
+  } catch (e) { emptyCard(card); toolsError(e); }
+}
+
+async function loadMonitors() {
+  const card = $("monitorsCard");
+  loadingCard(card);
+  try {
+    const records = await invoke("list_monitors");
+    if (!records.length) { emptyCard(card, "monitorsEmpty"); return; }
+    card.innerHTML = records.map((r) => {
+      const time = new Date(r.timestamp * 1000).toLocaleString(
+        { ko: "ko-KR", en: "en-US", zh: "zh-CN", ja: "ja-JP" }[settings.language] || "ko-KR");
+      return `<div class="tool-row">
+        <span class="grow"><div class="prog-name">${esc(r.program_name)}</div>
+        <div class="tool-sub">${esc(time)} · ${esc(t("monitorPaths", {
+          paths: r.paths.length, keys: r.registry_keys.length,
+          startup: r.startup_values.length }))}</div></span>
+        <button class="btn small danger monitor-delete"
+          data-name="${esc(r.program_name)}">${t("deleteBtn")}</button>
+      </div>`;
+    }).join("");
+    card.querySelectorAll(".monitor-delete").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        try {
+          await invoke("delete_monitor", { programName: btn.dataset.name });
+        } catch (e) { toolsError(e); }
+        loadMonitors();
+      }));
+  } catch (e) { emptyCard(card); toolsError(e); }
+}
+
+function loadTools() {
+  state.toolsLoaded = true;
+  hideBanner("toolsBanner");
+  loadStoreApps();
+  loadStartupItems();
+  loadExtensions();
+  loadWinget();
+  loadMonitors();
+}
+
 // ---------------------------------------------------------------------------
 // 잔여 항목
 // ---------------------------------------------------------------------------
@@ -1059,6 +1606,7 @@ function switchView(name) {
     v.classList.toggle("active", v.id === "view-" + name));
   $("batchBar").style.display = name === "programs" ? "" : "none";
   if (name === "history") loadHistory();
+  if (name === "tools" && !state.toolsLoaded) loadTools();
 }
 document.querySelectorAll(".nav-btn").forEach((b) =>
   b.addEventListener("click", () => switchView(b.dataset.view)));
@@ -1106,7 +1654,8 @@ async function loadHistory() {
       return;
     }
     const actionLabel = { install: t("actInstall"), uninstall: t("actUninstall"), leftovers: t("actLeftovers"),
-      restore_point: t("actRestore") };
+      restore_point: t("actRestore"), force: t("actForce"), store: t("actStore"),
+      shred: t("actShred"), monitor: t("actMonitor") };
     card.innerHTML = entries.map((e, i) => {
       const time = new Date(e.timestamp * 1000).toLocaleString(
         { ko: "ko-KR", en: "en-US", zh: "zh-CN", ja: "ja-JP" }[settings.language] || "ko-KR");
@@ -1168,6 +1717,8 @@ function bindSettings() {
   $("languageSelect").addEventListener("change", (e) => {
     settings.language = e.target.value; saveSettings();
     applyI18n(); renderPrograms(); refreshUpdateBanner();
+    state.toolsLoaded = false;
+    if ($("view-tools").classList.contains("active")) loadTools();
   });
   $("checkUpdateBtn").addEventListener("click", () => checkUpdate(true));
   $("downloadUpdateBtn").addEventListener("click", installUpdate);
@@ -1243,6 +1794,14 @@ $("filterSelect").addEventListener("change", renderPrograms);
 $("sortSelect").addEventListener("change", renderPrograms);
 $("showSystemCheck").addEventListener("change", renderPrograms);
 $("refreshBtn").addEventListener("click", loadPrograms);
+$("monitorBtn").addEventListener("click", runMonitorInstall);
+$("storeRefreshBtn").addEventListener("click", loadStoreApps);
+$("storeDeleteBtn").addEventListener("click", deleteSelectedStoreApps);
+$("startupRefreshBtn").addEventListener("click", loadStartupItems);
+$("extRefreshBtn").addEventListener("click", loadExtensions);
+$("shredBtn").addEventListener("click", runShred);
+$("wingetRefreshBtn").addEventListener("click", loadWinget);
+$("monitorsRefreshBtn").addEventListener("click", loadMonitors);
 
 applyTheme();
 applyI18n();
