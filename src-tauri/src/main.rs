@@ -1534,31 +1534,139 @@ fn normalize(s: &str) -> String {
 
 /// 너무 흔한 이름이면 다른 프로그램 폴더와 헷갈릴 수 있어 신뢰도를 낮춘다.
 fn is_generic_name(s: &str) -> bool {
-    const GENERIC: [&str; 24] = [
+    const GENERIC: [&str; 132] = [
+        "addon",
+        "advanced",
+        "agent",
+        "antivirus",
         "app",
         "application",
+        "assistant",
+        "audio",
+        "backup",
+        "basic",
+        "booster",
+        "box",
+        "browser",
+        "calendar",
+        "capture",
+        "care",
+        "center",
+        "centre",
+        "chat",
+        "chrome",
+        "cleaner",
         "client",
+        "cloud",
         "common",
+        "connect",
+        "console",
+        "control",
+        "converter",
+        "core",
+        "data",
         "desktop",
+        "downloader",
+        "drive",
+        "driver",
+        "drivers",
+        "easy",
+        "edge",
+        "editor",
+        "engine",
+        "express",
+        "extension",
+        "fast",
+        "file",
+        "files",
+        "framework",
+        "free",
+        "gadget",
+        "game",
+        "games",
+        "google",
+        "guard",
         "helper",
+        "home",
+        "hub",
+        "image",
         "install",
         "installer",
+        "kit",
         "launcher",
+        "library",
+        "link",
+        "lite",
+        "live",
+        "mail",
         "manager",
+        "max",
+        "media",
+        "mega",
+        "messenger",
+        "micro",
         "microsoft",
+        "mini",
+        "monitor",
+        "network",
+        "note",
+        "notes",
+        "office",
+        "optimizer",
+        "pack",
+        "panel",
+        "photo",
+        "player",
+        "plugin",
+        "plus",
+        "power",
+        "premium",
+        "pro",
+        "professional",
         "program",
         "programs",
+        "protect",
+        "protection",
+        "quick",
+        "reader",
+        "recorder",
+        "remote",
+        "repair",
+        "restore",
+        "runtime",
+        "security",
+        "server",
         "service",
         "services",
         "setup",
         "shared",
+        "shield",
+        "smart",
         "software",
+        "standard",
+        "storage",
+        "stream",
+        "streaming",
+        "studio",
+        "suite",
+        "super",
+        "sync",
+        "system",
         "tool",
         "tools",
+        "ultimate",
+        "ultra",
+        "uninstaller",
         "update",
         "updater",
+        "utilities",
+        "utility",
+        "video",
+        "viewer",
+        "virtual",
+        "widget",
         "windows",
-        "google",
+        "writer",
     ];
     let n = normalize(s);
     n.chars().count() < 4 || GENERIC.contains(&n.as_str())
@@ -1617,8 +1725,22 @@ fn push_leftover(list: &mut Vec<Leftover>, seen: &mut HashSet<String>, item: Lef
 }
 
 
+/// 후보 이름 안에 프로그램명이 구분자 경계로 들어 있는지 본다.
+/// "Photocraft.Document"는 매칭, "AccountsControl"은 매칭 아님.
+fn name_boundary_match(candidate: &str, norm: &str) -> bool {
+    if norm.chars().count() < 4 {
+        return false;
+    }
+    if normalize(candidate) == norm {
+        return true;
+    }
+    candidate
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|token| normalize(token) == norm)
+}
+
 /// 후보 이름이 프로그램명/게시자와 일치하면 신뢰도를 반환한다.
-/// 일반명(흔한 이름)은 매칭에서 제외해 다른 프로그램과 헷갈리지 않게 한다.
+/// 일반명(흔한 이름)은 매칭에서 제외하고, 포함 매칭은 구분자 경계가 있을 때만 인정한다.
 fn match_confidence(
     candidate: &str,
     name_norm: &str,
@@ -1634,15 +1756,12 @@ fn match_confidence(
         if cand == name_norm {
             return Some("medium");
         }
-        if name_norm.chars().count() >= 4 && cand.contains(name_norm) {
+        if name_boundary_match(candidate, name_norm) {
             return Some("low");
         }
     }
     if !publisher_generic && !publisher_norm.is_empty() {
-        if cand == publisher_norm {
-            return Some("low");
-        }
-        if publisher_norm.chars().count() >= 4 && cand.contains(publisher_norm) {
+        if cand == publisher_norm || name_boundary_match(candidate, publisher_norm) {
             return Some("low");
         }
     }
@@ -1883,7 +2002,7 @@ fn scan_shortcuts(query: &LeftoverQuery) -> Vec<Leftover> {
                     } else {
                         "high"
                     }
-                } else if stem_norm.contains(&name_norm) && name_norm.chars().count() >= 4 {
+                } else if !name_generic && name_boundary_match(&stem, &name_norm) {
                     "medium"
                 } else {
                     continue;
@@ -2008,11 +2127,9 @@ fn scan_registry(query: &LeftoverQuery) -> Vec<Leftover> {
                 let data: String = key
                     .get_value::<String, _>(&value_name)
                     .unwrap_or_default();
-                let value_norm = normalize(&value_name);
                 let data_norm = normalize(&data);
-                let matched = (!name_norm.is_empty()
-                    && (value_norm == name_norm || value_norm.contains(&name_norm)))
-                    || (!publisher_norm.is_empty() && value_norm.contains(&publisher_norm))
+                let matched = (!name_generic && name_boundary_match(&value_name, &name_norm))
+                    || (!publisher_generic && name_boundary_match(&value_name, &publisher_norm))
                     || (!install_norm.is_empty()
                         && install_norm.chars().count() >= 6
                         && data_norm.contains(&install_norm));
@@ -2088,32 +2205,8 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                 }
                 let first_lower = first.to_lowercase();
                 if PROTECTED_FIRST.contains(&first_lower.as_str()) {
-                    // Microsoft는 2단계만 검사 (Windows 하위는 제외)
-                    if first_lower == "microsoft" {
-                        if let Ok(ms) = hive.open_subkey(format!(r"{prefix}\{first}")) {
-                            for second in ms.enum_keys().filter_map(|r| r.ok()) {
-                                if second.to_lowercase() == "windows" {
-                                    continue;
-                                }
-                                if let Some(conf) = match_confidence(
-                                    &second,
-                                    &name_norm,
-                                    &publisher_norm,
-                                    name_generic,
-                                    publisher_generic,
-                                ) {
-                                    push_leftover(&mut out, &mut seen, Leftover {
-                                        kind: "registry".into(),
-                                        label: second.clone(),
-                                        size_kb: None,
-                                        path: format!(r"{hive_name}|{prefix}\{first}\{second}"),
-                                        confidence: conf.into(),
-                                        reason: "Microsoft 아래 프로그램 이름과 일치하는 레지스트리 키예요".into(),
-                                    });
-                                }
-                            }
-                        }
-                    }
+                    // Microsoft 등 보호/공용 키 아래는 이름 매칭으로 삭제하지 않는다.
+                    // (경로 기반 매칭은 App Paths 등 별도 검사가 담당)
                     continue;
                 }
                 if let Some(conf) = match_confidence(
@@ -2533,7 +2626,7 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                 let stem = path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 let stem_norm = normalize(&stem);
                 let matched = exe_stems.iter().any(|e| !e.is_empty() && stem_norm.starts_with(e))
-                    || (!name_generic && name_norm.chars().count() >= 4 && stem_norm.contains(&name_norm));
+                    || (!name_generic && name_boundary_match(&stem, &name_norm));
                 if matched {
                     push_leftover(&mut out, &mut seen, Leftover {
                         kind: "file".into(),
@@ -2602,7 +2695,7 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                         continue;
                     }
                     let entry_name = entry.file_name().to_string_lossy().to_string();
-                    if normalize(&entry_name).contains(&name_norm) {
+                    if name_boundary_match(&entry_name, &name_norm) {
                         push_leftover(&mut out, &mut seen, Leftover {
                             kind: "folder".into(),
                             label: entry_name,
@@ -2637,7 +2730,7 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                         .map(|t| t.is_symlink())
                         .unwrap_or(false);
                     let matched = depth >= 1
-                        && normalize(&entry_name).contains(&name_norm);
+                        && name_boundary_match(&entry_name, &name_norm);
                     if matched {
                         let is_dir = path.is_dir() && !is_symlink;
                         push_leftover(&mut out, &mut seen, Leftover {
@@ -3823,11 +3916,9 @@ fn scan_services(query: &LeftoverQuery) -> Vec<Leftover> {
         let path_match = install_lower.len() >= 6
             && (exe_lower == install_lower
                 || exe_lower.starts_with(&format!("{install_lower}\\")));
-        let display_norm = normalize(&display_name);
-        let service_norm = normalize(&service_name);
         let name_match = !name_generic
-            && name_norm.chars().count() >= 4
-            && (display_norm.contains(&name_norm) || service_norm.contains(&name_norm));
+            && (name_boundary_match(&display_name, &name_norm)
+                || name_boundary_match(&service_name, &name_norm));
         if !path_match && !name_match {
             continue;
         }
@@ -3911,10 +4002,7 @@ fn scan_tasks(query: &LeftoverQuery) -> Vec<Leftover> {
             .unwrap_or_default();
         let path_match =
             install_lower.len() >= 6 && run_path.contains(&install_lower);
-        let task_norm = normalize(&task_name);
-        let name_match = !name_generic
-            && name_norm.chars().count() >= 4
-            && task_norm.contains(&name_norm);
+        let name_match = !name_generic && name_boundary_match(&task_name, &name_norm);
         if !path_match && !name_match {
             continue;
         }
