@@ -465,7 +465,7 @@ const I18N = {
     stWaiting:"대기", stRunning:"삭제 중", stDone:"완료", stFailed:"실패", stCancelled:"취소됨", stRebootScheduled:"재부팅 후 삭제 예약",
     deleting:"삭제 중", confirmDeleteTitle:"프로그램 삭제",
     confirmDeleteBody:"아래 {n}개 프로그램을 삭제할까요? 각 프로그램의 원래 제거 프로그램이 실행되고, 삭제 후 관련된 잔여 항목(폴더·바로가기·레지스트리 등)도 전부 함께 삭제돼요.",
-    autoLeftoverScanning:"잔여 항목을 검사하고 삭제하는 중이에요…",
+    autoLeftoverScanning:"잔여 항목을 검사하고 삭제하는 중이에요…", leftoverRescanning:"남은 잔여 항목이 있는지 다시 검사하는 중이에요…",
     autoLeftoverDone:"잔여 항목 {ok}개를 함께 삭제했어요{failNote}{remainNote}.",
     autoLeftoverFailNote:", {fail}개는 삭제하지 못했어요", autoLeftoverScheduledNote:", {n}개는 재부팅 후 삭제 예약했어요",
     autoLeftoverRemainNote:" 주의 항목 {remain}개는 자동 삭제하지 않았어요",
@@ -527,7 +527,7 @@ const I18N = {
     actStore:"스토어 앱 삭제",
     actShred:"파일 파쇄",
     actMonitor:"설치 모니터링",
-    kindFolder:"폴더", kindFile:"파일", kindShortcut:"바로가기", kindRegistry:"레지스트리", kindRegvalue:"레지스트리 값", kindStartup:"시작 프로그램", kindService:"서비스", kindTask:"예약 작업", kindFirewall:"방화벽", kindEnvpath:"PATH",
+    kindFolder:"폴더", kindFile:"파일", kindShortcut:"바로가기", kindRegistry:"레지스트리", kindRegvalue:"레지스트리 값", kindStartup:"시작 프로그램", kindService:"서비스", kindTask:"예약 작업", kindFirewall:"방화벽", kindEnvpath:"PATH", kindDriver:"드라이버",
     unknownPublisher:"게시자 없음", sizeUnknown:"-",
   },
   en: {
@@ -556,7 +556,7 @@ const I18N = {
     stWaiting:"Waiting", stRunning:"Deleting", stDone:"Done", stFailed:"Failed", stCancelled:"Cancelled", stRebootScheduled:"Delete scheduled after reboot",
     deleting:"Deleting", confirmDeleteTitle:"Uninstall programs",
     confirmDeleteBody:"Delete these {n} programs? Each program's own uninstaller will run, and all related leftovers (folders, shortcuts, registry, etc.) will be deleted together.",
-    autoLeftoverScanning:"Scanning and deleting leftovers…",
+    autoLeftoverScanning:"Scanning and deleting leftovers…", leftoverRescanning:"Re-scanning for any remaining leftovers…",
     autoLeftoverDone:"Deleted {ok} leftovers together{failNote}{remainNote}.",
     autoLeftoverFailNote:", {fail} could not be deleted", autoLeftoverScheduledNote:", {n} scheduled for deletion after reboot",
     autoLeftoverRemainNote:" {remain} caution item(s) were not deleted automatically",
@@ -618,7 +618,7 @@ const I18N = {
     actStore:"Store app removal",
     actShred:"File shredding",
     actMonitor:"Install monitoring",
-    kindFolder:"Folder", kindFile:"File", kindShortcut:"Shortcut", kindRegistry:"Registry", kindRegvalue:"Registry value", kindStartup:"Startup", kindService:"Service", kindTask:"Task", kindFirewall:"Firewall", kindEnvpath:"PATH",
+    kindFolder:"Folder", kindFile:"File", kindShortcut:"Shortcut", kindRegistry:"Registry", kindRegvalue:"Registry value", kindStartup:"Startup", kindService:"Service", kindTask:"Task", kindFirewall:"Firewall", kindEnvpath:"PATH", kindDriver:"Driver",
     unknownPublisher:"Unknown publisher", sizeUnknown:"-",
   },
   zh: {
@@ -646,7 +646,7 @@ const I18N = {
     stWaiting:"等待", stRunning:"删除中", stDone:"完成", stFailed:"失败", stCancelled:"已取消", stRebootScheduled:"已预约重启后删除",
     deleting:"删除中", confirmDeleteTitle:"卸载程序",
     confirmDeleteBody:"要删除以下 {n} 个程序吗？将运行每个程序自带的卸载程序，删除后相关的残留项目（文件夹、快捷方式、注册表等）也会全部一起删除。",
-    autoLeftoverScanning:"正在检查并删除残留项目…",
+    autoLeftoverScanning:"正在检查并删除残留项目…", leftoverRescanning:"正在重新检查是否还有残留项目…",
     autoLeftoverDone:"已一起删除 {ok} 个残留项目{failNote}{remainNote}。",
     autoLeftoverFailNote:"，{fail} 个未能删除", autoLeftoverScheduledNote:"，{n} 个已预约重启后删除",
     autoLeftoverRemainNote:" {remain} 个谨慎项目未自动删除",
@@ -708,7 +708,7 @@ const I18N = {
     actStore:"商店应用删除",
     actShred:"文件粉碎",
     actMonitor:"安装监控",
-    kindFolder:"文件夹", kindFile:"文件", kindShortcut:"快捷方式", kindRegistry:"注册表", kindRegvalue:"注册表值", kindStartup:"启动项", kindService:"服务", kindTask:"计划任务", kindFirewall:"防火墙", kindEnvpath:"PATH",
+    kindFolder:"文件夹", kindFile:"文件", kindShortcut:"快捷方式", kindRegistry:"注册表", kindRegvalue:"注册表值", kindStartup:"启动项", kindService:"服务", kindTask:"计划任务", kindFirewall:"防火墙", kindEnvpath:"PATH", kindDriver:"驱动程序",
     unknownPublisher:"无发布者", sizeUnknown:"-",
   },
   ja: {
@@ -736,7 +736,7 @@ const I18N = {
     stWaiting:"待機", stRunning:"削除中", stDone:"完了", stFailed:"失敗", stCancelled:"キャンセル済み", stRebootScheduled:"再起動後に削除予定",
     deleting:"削除中", confirmDeleteTitle:"プログラム削除",
     confirmDeleteBody:"以下の {n} 個のプログラムを削除しますか？各プログラムの削除プログラムが実行され、削除後に関連する残留項目（フォルダー、ショートカット、レジストリなど）もすべて一緒に削除されます。",
-    autoLeftoverScanning:"残留項目を検査して削除しています…",
+    autoLeftoverScanning:"残留項目を検査して削除しています…", leftoverRescanning:"残りの残留項目がないか再検査しています…",
     autoLeftoverDone:"残留項目 {ok} 個を一緒に削除しました{failNote}{remainNote}。",
     autoLeftoverFailNote:"、{fail} 個は削除できませんでした", autoLeftoverScheduledNote:"、{n} 個は再起動後に削除予定です",
     autoLeftoverRemainNote:" 注意項目 {remain} 個は自動削除しませんでした",
@@ -798,7 +798,7 @@ const I18N = {
     actStore:"ストアアプリ削除",
     actShred:"ファイル破砕",
     actMonitor:"インストール監視",
-    kindFolder:"フォルダー", kindFile:"ファイル", kindShortcut:"ショートカット", kindRegistry:"レジストリ", kindRegvalue:"レジストリ値", kindStartup:"スタートアップ", kindService:"サービス", kindTask:"タスク", kindFirewall:"ファイアウォール", kindEnvpath:"PATH",
+    kindFolder:"フォルダー", kindFile:"ファイル", kindShortcut:"ショートカット", kindRegistry:"レジストリ", kindRegvalue:"レジストリ値", kindStartup:"スタートアップ", kindService:"サービス", kindTask:"タスク", kindFirewall:"ファイアウォール", kindEnvpath:"PATH", kindDriver:"ドライバー",
     unknownPublisher:"発行者なし", sizeUnknown:"-",
   },
 };
@@ -1098,7 +1098,7 @@ function leftoverKindLabel(kind) {
   const map = { folder: "kindFolder", file: "kindFile", shortcut: "kindShortcut",
     registry: "kindRegistry", regvalue: "kindRegvalue", startup: "kindStartup",
     service: "kindService", task: "kindTask", firewall: "kindFirewall",
-    envpath: "kindEnvpath" };
+    envpath: "kindEnvpath", driver: "kindDriver" };
   return map[kind] ? t(map[kind]) : kind;
 }
 function renderDeleteScreenLeftovers(items, states, errors) {
@@ -1349,54 +1349,74 @@ async function runForceDelete(program) {
 }
 
 // 성공한 프로그램들의 잔여 항목을 검사해 삭제 전용 화면 2단계로 보여주며 삭제한다.
+// 삭제가 끝나면 다시 검사해 새로 발견된 항목을 한 번 더 삭제한다 (재검사 최대 2회).
+// 이미 시도한 항목(실패/예약 포함)은 다시 시도하지 않아 무한 반복을 막는다.
 async function deleteLeftoversForPrograms(programs) {
   $("progressTitle").textContent = t("autoLeftoverScanning");
   $("progressNote").textContent = "";
   try {
-    const autoItems = await collectLeftovers(programs);
-    let deletedCount = 0;
-    let scheduledCount = 0;
-    let failedItems = [];
-    const leftoverStates = autoItems.map(() => "waiting");
-    const leftoverErrors = autoItems.map(() => "");
-    renderDeleteScreenLeftovers(autoItems, leftoverStates, leftoverErrors);
-    if (autoItems.length) {
-      const allDeleted = [];
-      const allFailed = [];
-      const allScheduled = [];
-      let backupDir = null;
-      for (let start = 0; start < autoItems.length; start += autoItems.length) {
-        const chunk = autoItems.slice(start);
-        chunk.forEach((_, j) => { leftoverStates[start + j] = "running"; });
-        renderDeleteScreenLeftovers(autoItems, leftoverStates, leftoverErrors);
-        const result = await invoke("delete_leftovers", {
-          items: chunk.map((i) => ({ kind: i.kind, path: i.path })),
-          useTrash: settings.useTrash,
-          registryBackup: settings.registryBackup,
-        });
-        allDeleted.push(...result.deleted);
-        allFailed.push(...result.failed);
-        allScheduled.push(...(result.scheduled || []));
-        if (!backupDir && result.backup_dir) backupDir = result.backup_dir;
-        const failedMap = new Map(result.failed.map((f) => [f.path.toLowerCase(), f.error]));
-        const scheduledSet = new Set((result.scheduled || []).map((x) => x.toLowerCase()));
-        chunk.forEach((item, j) => {
-          const err = failedMap.get(item.path.toLowerCase());
-          leftoverStates[start + j] = err ? "failed"
-            : scheduledSet.has(item.path.toLowerCase()) ? "scheduled" : "done";
-          leftoverErrors[start + j] = err || "";
-        });
-        renderDeleteScreenLeftovers(autoItems, leftoverStates, leftoverErrors);
+    const autoItems = [];
+    const leftoverStates = [];
+    const leftoverErrors = [];
+    const attempted = new Set();
+    const allDeleted = [];
+    const allFailed = [];
+    const allScheduled = [];
+    let backupDir = null;
+    let rescanRounds = 0;
+
+    const deleteRound = async (items) => {
+      const start = autoItems.length;
+      for (const item of items) {
+        autoItems.push(item);
+        leftoverStates.push("running");
+        leftoverErrors.push("");
+        attempted.add(item.kind + "|" + item.path.toLowerCase());
       }
-      deletedCount = allDeleted.length;
-      scheduledCount = allScheduled.length;
-      const failedPaths = new Set(allFailed.map((f) => f.path.toLowerCase()));
-      failedItems = autoItems.filter((i) => failedPaths.has(i.path.toLowerCase()));
+      renderDeleteScreenLeftovers(autoItems, leftoverStates, leftoverErrors);
+      const result = await invoke("delete_leftovers", {
+        items: items.map((i) => ({ kind: i.kind, path: i.path })),
+        useTrash: settings.useTrash,
+        registryBackup: settings.registryBackup,
+      });
+      allDeleted.push(...result.deleted);
+      allFailed.push(...result.failed);
+      allScheduled.push(...(result.scheduled || []));
+      if (!backupDir && result.backup_dir) backupDir = result.backup_dir;
+      const failedMap = new Map(result.failed.map((f) => [f.path.toLowerCase(), f.error]));
+      const scheduledSet = new Set((result.scheduled || []).map((x) => x.toLowerCase()));
+      items.forEach((item, j) => {
+        const err = failedMap.get(item.path.toLowerCase());
+        leftoverStates[start + j] = err ? "failed"
+          : scheduledSet.has(item.path.toLowerCase()) ? "scheduled" : "done";
+        leftoverErrors[start + j] = err || "";
+      });
+      renderDeleteScreenLeftovers(autoItems, leftoverStates, leftoverErrors);
+    };
+
+    const firstItems = await collectLeftovers(programs);
+    renderDeleteScreenLeftovers(firstItems, firstItems.map(() => "waiting"), []);
+    if (firstItems.length) {
+      await deleteRound(firstItems);
+      // 삭제 후 재검사: 새로 나타난 항목만 골라 최대 2회 더 삭제한다.
+      for (let round = 0; round < 2; round++) {
+        $("progressTitle").textContent = t("leftoverRescanning");
+        $("phaseLeftoversCount").textContent = t("leftoverRescanning");
+        const found = await collectLeftovers(programs);
+        const fresh = found.filter(
+          (i) => !attempted.has(i.kind + "|" + i.path.toLowerCase()));
+        if (!fresh.length) break;
+        rescanRounds++;
+        $("progressTitle").textContent = t("autoLeftoverScanning");
+        await deleteRound(fresh);
+      }
+      renderDeleteScreenLeftovers(autoItems, leftoverStates, leftoverErrors);
       invoke("add_history", { entry: {
         action: "leftovers",
         target: autoItems.map((i) => i.label).join(", "),
         result: allFailed.length === 0 ? "성공" : "일부 실패",
         detail: `프로그램 삭제와 함께 자동 정리: 성공 ${allDeleted.length}개, 실패 ${allFailed.length}개` +
+          (rescanRounds ? `, 재검사 ${rescanRounds}회 추가 삭제` : "") +
           (allScheduled.length ? `, 재부팅 후 삭제 예약 ${allScheduled.length}개` : "") +
           (allFailed.length
             ? " / " + allFailed.map((f) => `${f.path}: ${f.error}`).join(" / ")
@@ -1404,12 +1424,14 @@ async function deleteLeftoversForPrograms(programs) {
         backup_dir: backupDir,
       }}).catch(() => {});
     }
+    const failedPaths = new Set(allFailed.map((f) => f.path.toLowerCase()));
+    const failedItems = autoItems.filter((i) => failedPaths.has(i.path.toLowerCase()));
     return " " + t("autoLeftoverDone", {
-      ok: deletedCount,
+      ok: allDeleted.length,
       failNote: (failedItems.length
         ? t("autoLeftoverFailNote", { fail: failedItems.length }) : "") +
-        (scheduledCount
-          ? t("autoLeftoverScheduledNote", { n: scheduledCount }) : ""),
+        (allScheduled.length
+          ? t("autoLeftoverScheduledNote", { n: allScheduled.length }) : ""),
       remainNote: "",
     });
   } catch (e) {

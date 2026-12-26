@@ -71,7 +71,7 @@ struct LeftoverQuery {
 #[derive(Serialize, Clone)]
 struct Leftover {
     /// folder | file | shortcut | registry | regvalue | startup | service |
-    /// task | firewall | envpath
+    /// task | firewall | envpath | driver
     kind: String,
     /// 파일 경로 또는 "HKLM|SOFTWARE\..." 레지스트리 경로.
     /// startup/regvalue는 "HKCU|...\Run::값이름",
@@ -2587,6 +2587,377 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                 }
             }
         }
+
+        // 9) COM 심층: TypeLib / Interface / AppID (경로가 설치 폴더일 때만)
+        for prefix in [r"SOFTWARE\Classes", r"SOFTWARE\WOW6432Node\Classes"] {
+            // TypeLib: 버전 하위 0\win32|win64 경로 또는 HELPDIR가 설치 폴더인지 본다.
+            // 모든 버전이 프로그램 것이면 GUID 키 전체, 일부만이면 그 버전 키만 지운다.
+            let mut full_typelib_guids: HashSet<String> = HashSet::new();
+            if let Ok(root) = hive.open_subkey(format!(r"{prefix}\TypeLib")) {
+                for guid in root.enum_keys().filter_map(|r| r.ok()) {
+                    if out.len() > 400 {
+                        return out;
+                    }
+                    let Ok(guid_key) = root.open_subkey(&guid) else {
+                        continue;
+                    };
+                    let versions: Vec<String> =
+                        guid_key.enum_keys().filter_map(|r| r.ok()).collect();
+                    let mut matched_versions: Vec<String> = Vec::new();
+                    for version in &versions {
+                        let mut matched = false;
+                        for arch in ["win32", "win64"] {
+                            if let Ok(key) = hive.open_subkey(format!(
+                                r"{prefix}\TypeLib\{guid}\{version}\0\{arch}"
+                            )) {
+                                let data: String =
+                                    key.get_value::<String, _>("").unwrap_or_default();
+                                if install_match(&data) {
+                                    matched = true;
+                                }
+                            }
+                        }
+                        if let Ok(vkey) =
+                            hive.open_subkey(format!(r"{prefix}\TypeLib\{guid}\{version}"))
+                        {
+                            let helpdir: String =
+                                vkey.get_value::<String, _>("HELPDIR").unwrap_or_default();
+                            if install_match(&helpdir) {
+                                matched = true;
+                            }
+                        }
+                        if matched {
+                            matched_versions.push(version.clone());
+                        }
+                    }
+                    if matched_versions.is_empty() {
+                        continue;
+                    }
+                    if matched_versions.len() == versions.len() {
+                        full_typelib_guids.insert(guid.to_lowercase());
+                        push_leftover(&mut out, &mut seen, Leftover {
+                            kind: "registry".into(),
+                            label: format!("COM TypeLib {guid}"),
+                            size_kb: None,
+                            path: format!(r"{hive_name}|{prefix}\TypeLib\{guid}"),
+                            confidence: "high".into(),
+                            reason: "COM TypeLib 경로가 설치 폴더를 가리켜요".into(),
+                        });
+                    } else {
+                        for version in matched_versions {
+                            push_leftover(&mut out, &mut seen, Leftover {
+                                kind: "registry".into(),
+                                label: format!("COM TypeLib {guid} {version}"),
+                                size_kb: None,
+                                path: format!(
+                                    r"{hive_name}|{prefix}\TypeLib\{guid}\{version}"
+                                ),
+                                confidence: "high".into(),
+                                reason: "COM TypeLib 경로가 설치 폴더를 가리켜요".into(),
+                            });
+                        }
+                    }
+                }
+            }
+            // Interface: ProxyStub CLSID 서버 경로가 설치 폴더이거나,
+            // 프로그램 TypeLib GUID를 참조하면 지운다.
+            if let Ok(root) = hive.open_subkey(format!(r"{prefix}\Interface")) {
+                for iid in root.enum_keys().filter_map(|r| r.ok()) {
+                    if out.len() > 400 {
+                        return out;
+                    }
+                    let mut matched = false;
+                    let proxy = hive
+                        .open_subkey(format!(r"{prefix}\Interface\{iid}\ProxyStubClsid32"))
+                        .and_then(|k| k.get_value::<String, _>(""))
+                        .unwrap_or_default();
+                    if proxy.starts_with('{') {
+                        for server in ["InprocServer32", "LocalServer32"] {
+                            if let Ok(key) = hive
+                                .open_subkey(format!(r"{prefix}\CLSID\{proxy}\{server}"))
+                            {
+                                let data: String =
+                                    key.get_value::<String, _>("").unwrap_or_default();
+                                if install_match(&data) {
+                                    matched = true;
+                                }
+                            }
+                        }
+                    }
+                    if !matched {
+                        let typelib_ref = hive
+                            .open_subkey(format!(r"{prefix}\Interface\{iid}"))
+                            .and_then(|k| k.get_value::<String, _>("TypeLib"))
+                            .unwrap_or_default();
+                        if full_typelib_guids.contains(&typelib_ref.to_lowercase()) {
+                            matched = true;
+                        }
+                    }
+                    if matched {
+                        push_leftover(&mut out, &mut seen, Leftover {
+                            kind: "registry".into(),
+                            label: format!("COM Interface {iid}"),
+                            size_kb: None,
+                            path: format!(r"{hive_name}|{prefix}\Interface\{iid}"),
+                            confidence: "high".into(),
+                            reason: "COM 인터페이스 등록이 설치 폴더를 가리켜요".into(),
+                        });
+                    }
+                }
+            }
+            // AppID: 값(DllSurrogate 등) 경로가 설치 폴더일 때만 지운다.
+            if let Ok(root) = hive.open_subkey(format!(r"{prefix}\AppID")) {
+                for sub in root.enum_keys().filter_map(|r| r.ok()) {
+                    if let Ok(key) = root.open_subkey(&sub) {
+                        let matched = key.enum_values().filter_map(|r| r.ok()).any(
+                            |(value_name, _)| {
+                                let data: String =
+                                    key.get_value::<String, _>(&value_name).unwrap_or_default();
+                                install_match(&data)
+                            },
+                        );
+                        if matched {
+                            push_leftover(&mut out, &mut seen, Leftover {
+                                kind: "registry".into(),
+                                label: format!("COM AppID {sub}"),
+                                size_kb: None,
+                                path: format!(r"{hive_name}|{prefix}\AppID\{sub}"),
+                                confidence: "high".into(),
+                                reason: "COM AppID 등록이 설치 폴더를 가리켜요".into(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // 10) 파일 연결·URL 프로토콜: 실행 명령 경로가 설치 폴더인 ProgID/프로토콜과,
+        // 그 ProgID를 가리키는 확장자 연결만 정리한다. 다른 프로그램 연결은 건드리지 않는다.
+        for prefix in [r"SOFTWARE\Classes", r"SOFTWARE\WOW6432Node\Classes"] {
+            let Ok(root) = hive.open_subkey(prefix) else {
+                continue;
+            };
+            let subs: Vec<String> = root.enum_keys().filter_map(|r| r.ok()).collect();
+            let mut progids: HashSet<String> = HashSet::new();
+            for sub in &subs {
+                if sub.starts_with('.')
+                    || PROTECTED_CLASSES.contains(&sub.to_lowercase().as_str())
+                {
+                    continue;
+                }
+                let command = hive
+                    .open_subkey(format!(r"{prefix}\{sub}\shell\open\command"))
+                    .and_then(|k| k.get_value::<String, _>(""))
+                    .unwrap_or_default();
+                let command_match = install_match(&command);
+                let name_match = match_confidence(
+                    sub,
+                    &name_norm,
+                    &publisher_norm,
+                    name_generic,
+                    publisher_generic,
+                )
+                .is_some()
+                    || name_token_match(sub, &name_tokens);
+                if command_match || name_match {
+                    progids.insert(sub.to_lowercase());
+                }
+                if command_match {
+                    // URL Protocol 값이 있으면 프로토콜 핸들러 등록이다.
+                    let is_protocol = hive
+                        .open_subkey(format!(r"{prefix}\{sub}"))
+                        .map(|k| {
+                            k.enum_values()
+                                .filter_map(|r| r.ok())
+                                .any(|(n, _)| n.eq_ignore_ascii_case("URL Protocol"))
+                        })
+                        .unwrap_or(false);
+                    push_leftover(&mut out, &mut seen, Leftover {
+                        kind: "registry".into(),
+                        label: sub.clone(),
+                        size_kb: None,
+                        path: format!(r"{hive_name}|{prefix}\{sub}"),
+                        confidence: "high".into(),
+                        reason: if is_protocol {
+                            "URL 프로토콜 핸들러가 설치 폴더를 가리켜요".into()
+                        } else {
+                            "파일 연결 ProgID 실행 명령이 설치 폴더를 가리켜요".into()
+                        },
+                    });
+                }
+            }
+            if progids.is_empty() {
+                continue;
+            }
+            for sub in &subs {
+                if !sub.starts_with('.') {
+                    continue;
+                }
+                let default_progid = hive
+                    .open_subkey(format!(r"{prefix}\{sub}"))
+                    .and_then(|k| k.get_value::<String, _>(""))
+                    .unwrap_or_default()
+                    .to_lowercase();
+                let open_with: Vec<String> = hive
+                    .open_subkey(format!(r"{prefix}\{sub}\OpenWithProgids"))
+                    .map(|k| {
+                        k.enum_values()
+                            .filter_map(|r| r.ok())
+                            .map(|(n, _)| n)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let ours: Vec<&String> = open_with
+                    .iter()
+                    .filter(|n| progids.contains(&n.to_lowercase()))
+                    .collect();
+                let only_ours = open_with
+                    .iter()
+                    .all(|n| progids.contains(&n.to_lowercase()));
+                if progids.contains(&default_progid) && only_ours {
+                    // 이 확장자 연결이 프로그램 전용일 때만 키 전체를 지운다.
+                    push_leftover(&mut out, &mut seen, Leftover {
+                        kind: "registry".into(),
+                        label: sub.clone(),
+                        size_kb: None,
+                        path: format!(r"{hive_name}|{prefix}\{sub}"),
+                        confidence: "high".into(),
+                        reason: "확장자 연결이 삭제한 프로그램만 가리켜요".into(),
+                    });
+                } else {
+                    // 다른 프로그램도 쓰는 연결은 기본값을 건드리지 않고
+                    // 프로그램의 OpenWithProgids 항목만 뺀다.
+                    for value_name in ours {
+                        push_leftover(&mut out, &mut seen, Leftover {
+                            kind: "regvalue".into(),
+                            label: format!("{sub} 연결 목록의 {value_name}"),
+                            size_kb: None,
+                            path: format!(
+                                r"{hive_name}|{prefix}\{sub}\OpenWithProgids::{value_name}"
+                            ),
+                            confidence: "high".into(),
+                            reason: "확장자 연결 목록에 프로그램 항목이 남아 있어요".into(),
+                        });
+                    }
+                }
+            }
+        }
+
+        // 11) 브라우저 네이티브 메시징 호스트: manifest 경로가 설치 폴더일 때만
+        for prefix in [
+            r"SOFTWARE\Google\Chrome\NativeMessagingHosts",
+            r"SOFTWARE\WOW6432Node\Google\Chrome\NativeMessagingHosts",
+            r"SOFTWARE\Microsoft\Edge\NativeMessagingHosts",
+            r"SOFTWARE\WOW6432Node\Microsoft\Edge\NativeMessagingHosts",
+            r"SOFTWARE\Mozilla\NativeMessagingHosts",
+            r"SOFTWARE\WOW6432Node\Mozilla\NativeMessagingHosts",
+        ] {
+            let Ok(root) = hive.open_subkey(prefix) else {
+                continue;
+            };
+            for sub in root.enum_keys().filter_map(|r| r.ok()) {
+                let manifest = hive
+                    .open_subkey(format!(r"{prefix}\{sub}"))
+                    .and_then(|k| k.get_value::<String, _>(""))
+                    .unwrap_or_default();
+                if install_match(&manifest) {
+                    push_leftover(&mut out, &mut seen, Leftover {
+                        kind: "registry".into(),
+                        label: sub.clone(),
+                        size_kb: None,
+                        path: format!(r"{hive_name}|{prefix}\{sub}"),
+                        confidence: "high".into(),
+                        reason: "브라우저 네이티브 호스트 manifest가 설치 폴더예요".into(),
+                    });
+                }
+            }
+        }
+
+        // 12) 성능 카운터·이벤트 공급자 (HKLM만, 경로가 설치 폴더일 때만)
+        if *hive_name == "HKLM" {
+            if let Ok(root) = hive.open_subkey(r"SYSTEM\CurrentControlSet\Services") {
+                for service_name in root.enum_keys().filter_map(|r| r.ok()) {
+                    let library = hive
+                        .open_subkey(format!(
+                            r"SYSTEM\CurrentControlSet\Services\{service_name}\Performance"
+                        ))
+                        .and_then(|k| k.get_value::<String, _>("Library"))
+                        .unwrap_or_default();
+                    if install_match(&library) {
+                        push_leftover(&mut out, &mut seen, Leftover {
+                            kind: "registry".into(),
+                            label: format!("{service_name} 성능 카운터"),
+                            size_kb: None,
+                            path: format!(
+                                r"HKLM|SYSTEM\CurrentControlSet\Services\{service_name}\Performance"
+                            ),
+                            confidence: "high".into(),
+                            reason: "성능 카운터 DLL이 설치 폴더를 가리켜요".into(),
+                        });
+                    }
+                }
+            }
+            let mut publisher_guids: HashSet<String> = HashSet::new();
+            if let Ok(root) = hive
+                .open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\WINEVT\Publishers")
+            {
+                for guid in root.enum_keys().filter_map(|r| r.ok()) {
+                    let Ok(key) = root.open_subkey(&guid) else {
+                        continue;
+                    };
+                    let matched = [
+                        "ResourceFileName",
+                        "MessageFileName",
+                        "ParameterFileName",
+                    ]
+                    .iter()
+                    .any(|value_name| {
+                        let data: String =
+                            key.get_value::<String, _>(value_name).unwrap_or_default();
+                        install_match(&data)
+                    });
+                    if matched {
+                        publisher_guids.insert(guid.to_lowercase());
+                        push_leftover(&mut out, &mut seen, Leftover {
+                            kind: "registry".into(),
+                            label: format!("이벤트 공급자 {guid}"),
+                            size_kb: None,
+                            path: format!(
+                                r"HKLM|SOFTWARE\Microsoft\Windows\CurrentVersion\WINEVT\Publishers\{guid}"
+                            ),
+                            confidence: "high".into(),
+                            reason: "이벤트 공급자 파일이 설치 폴더를 가리켜요".into(),
+                        });
+                    }
+                }
+            }
+            if !publisher_guids.is_empty() {
+                if let Ok(root) = hive
+                    .open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\WINEVT\Channels")
+                {
+                    for channel in root.enum_keys().filter_map(|r| r.ok()) {
+                        let owner = hive
+                            .open_subkey(format!(
+                                r"SOFTWARE\Microsoft\Windows\CurrentVersion\WINEVT\Channels\{channel}"
+                            ))
+                            .and_then(|k| k.get_value::<String, _>("OwningPublisher"))
+                            .unwrap_or_default();
+                        if publisher_guids.contains(&owner.to_lowercase()) {
+                            push_leftover(&mut out, &mut seen, Leftover {
+                                kind: "registry".into(),
+                                label: format!("이벤트 채널 {channel}"),
+                                size_kb: None,
+                                path: format!(
+                                    r"HKLM|SOFTWARE\Microsoft\Windows\CurrentVersion\WINEVT\Channels\{channel}"
+                                ),
+                                confidence: "high".into(),
+                                reason: "이벤트 채널이 삭제한 프로그램 공급자 소유예요".into(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
     }
     out
 }
@@ -2894,7 +3265,7 @@ fn scan_leftovers_impl(
     monitors: Vec<MonitorRecord>,
 ) -> Result<Vec<Leftover>, String> {
     // 폴더/바로가기/레지스트리/서비스/작업/방화벽/심층 검사를 병렬로 돌린다.
-    let (folders, shortcuts, registry, services, tasks, firewall, reg_deep, fs_deep, envpath) =
+    let (folders, shortcuts, registry, services, tasks, firewall, reg_deep, fs_deep, envpath, drivers) =
         std::thread::scope(|scope| {
             let q = &query;
             let h1 = scope.spawn(move || scan_folders(q));
@@ -2906,6 +3277,7 @@ fn scan_leftovers_impl(
             let h7 = scope.spawn(move || scan_registry_deep(q));
             let h8 = scope.spawn(move || scan_filesystem_deep(q));
             let h9 = scope.spawn(move || scan_env_path(q));
+            let h10 = scope.spawn(move || scan_drivers(q));
             (
                 h1.join().unwrap_or_default(),
                 h2.join().unwrap_or_default(),
@@ -2916,6 +3288,7 @@ fn scan_leftovers_impl(
                 h7.join().unwrap_or_default(),
                 h8.join().unwrap_or_default(),
                 h9.join().unwrap_or_default(),
+                h10.join().unwrap_or_default(),
             )
         });
 
@@ -2933,6 +3306,7 @@ fn scan_leftovers_impl(
         .chain(reg_deep)
         .chain(fs_deep)
         .chain(envpath)
+        .chain(drivers)
     {
         push_leftover(&mut out, &mut seen, item);
     }
@@ -3077,6 +3451,16 @@ fn validate_registry_delete(hive: &str, path: &str) -> Result<(), String> {
         .filter(|s| !s.is_empty())
         .map(|s| s.to_lowercase())
         .collect();
+    // 성능 카운터 키만 정확히 허용: SYSTEM\CurrentControlSet\Services\<서비스>\Performance
+    if hive == "HKLM"
+        && segments.len() == 5
+        && segments[0] == "system"
+        && segments[1] == "currentcontrolset"
+        && segments[2] == "services"
+        && segments[4] == "performance"
+    {
+        return Ok(());
+    }
     if segments.len() < 2 || segments[0] != "software" {
         return Err("허용되지 않은 레지스트리 경로예요.".into());
     }
@@ -3116,11 +3500,14 @@ fn validate_registry_delete(hive: &str, path: &str) -> Result<(), String> {
                 // SOFTWARE\Microsoft\<특정 프로그램>
                 return Ok(());
             }
-            // Microsoft\Windows 아래는 App Paths/Uninstall 특정 키만 허용
+            // Microsoft\Windows 아래는 App Paths/Uninstall/WINEVT 특정 키만 허용
             let joined = rest.join("\\");
-            if (joined.contains("currentversion\\app paths\\")
+            if ((joined.contains("currentversion\\app paths\\")
                 || joined.contains("currentversion\\uninstall\\"))
-                && rest.len() >= 5
+                && rest.len() >= 5)
+                || ((joined.contains("currentversion\\winevt\\publishers\\")
+                    || joined.contains("currentversion\\winevt\\channels\\"))
+                    && rest.len() == 6)
             {
                 Ok(())
             } else {
@@ -3459,6 +3846,49 @@ fn delete_one_item(
             } else {
                 Err(fail(format!(
                     "방화벽 규칙 삭제 실패(관리자 권한이 필요할 수 있어요): {}",
+                    text.trim().chars().take(200).collect::<String>()
+                )))
+            }
+        }
+        "driver" => {
+            let name = item.path.trim().to_string();
+            if !is_published_driver_name(&name) {
+                return Err(fail("잘못된 드라이버 패키지 이름이에요.".into()));
+            }
+            // 백업 설정이 켜져 있으면 드라이버를 내보낸 뒤에만 삭제한다.
+            if let Some(backup_dir) = backup_dir {
+                let export_dir = backup_dir.join(format!(
+                    "driver-{}",
+                    sanitize_file_name(name.trim_end_matches(".inf"))
+                ));
+                std::fs::create_dir_all(&export_dir)
+                    .map_err(|e| fail(format!("드라이버 백업 폴더 생성 실패: {e}")))?;
+                let (ok, text) = run_hidden(
+                    "pnputil.exe",
+                    &[
+                        "/export-driver",
+                        &name,
+                        &export_dir.to_string_lossy(),
+                    ],
+                )
+                .map_err(fail)?;
+                if !ok {
+                    return Err(fail(format!(
+                        "드라이버 백업에 실패해서 삭제하지 않았어요: {}",
+                        text.trim().chars().take(200).collect::<String>()
+                    )));
+                }
+            }
+            let (ok, text) = run_hidden(
+                "pnputil.exe",
+                &["/delete-driver", &name, "/uninstall"],
+            )
+            .map_err(fail)?;
+            if ok {
+                Ok(item.path.clone())
+            } else {
+                Err(fail(format!(
+                    "드라이버 삭제 실패(관리자 권한이 필요하거나 사용 중일 수 있어요): {}",
                     text.trim().chars().take(200).collect::<String>()
                 )))
             }
@@ -3865,7 +4295,7 @@ fn delete_leftovers_impl(
     let needs_backup = registry_backup && items.iter().any(|i| {
         matches!(
             i.kind.as_str(),
-            "registry" | "regvalue" | "startup" | "service" | "envpath"
+            "registry" | "regvalue" | "startup" | "service" | "envpath" | "driver"
         )
     });
     let backup_dir: Option<PathBuf> = if needs_backup {
@@ -4472,6 +4902,104 @@ fn scan_firewall(query: &LeftoverQuery) -> Vec<Leftover> {
 #[cfg(not(windows))]
 fn scan_firewall(_query: &LeftoverQuery) -> Vec<Leftover> {
     Vec::new()
+}
+
+/// 드라이버 패키지 검사 (pnputil /enum-drivers).
+/// 시스템 드라이버 오삭제를 막기 위해 게시자와 이름이 모두 맞을 때만 포함하고,
+/// Microsoft 공급 드라이버는 제외한다.
+#[cfg(windows)]
+fn scan_drivers(query: &LeftoverQuery) -> Vec<Leftover> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let publisher_norm = normalize(&query.publisher);
+    if publisher_norm.chars().count() < 3 || is_generic_name(&query.publisher) {
+        return out;
+    }
+    let name_norm = normalize(&query.name);
+    let name_generic = is_generic_name(&query.name);
+    let name_tokens = significant_name_tokens(&query.name);
+    let pub_tokens = publisher_tokens(&query.publisher);
+
+    let Ok((_, text)) = run_hidden("pnputil.exe", &["/enum-drivers"]) else {
+        return out;
+    };
+    // 블록 단위(빈 줄 구분)로 읽는다. pnputil 출력은 Windows 언어를 따르고
+    // 인코딩도 달라질 수 있어, 라벨 대신 고정된 필드 순서
+    // (게시 이름, 원래 이름, 공급자 이름, ...)로 해석한다.
+    let mut fields: Vec<String> = Vec::new();
+    let mut flush = |published: &str, original: &str, provider: &str,
+                     out: &mut Vec<Leftover>, seen: &mut HashSet<String>| {
+        if published.is_empty() || original.is_empty() || provider.is_empty() {
+            return;
+        }
+        if !is_published_driver_name(published) {
+            return;
+        }
+        let provider_norm = normalize(provider);
+        if provider_norm == "microsoft" || name_boundary_match(provider, "microsoft") {
+            return;
+        }
+        let publisher_match = provider_norm == publisher_norm
+            || name_boundary_match(provider, &publisher_norm)
+            || name_token_match(provider, &pub_tokens);
+        if !publisher_match {
+            return;
+        }
+        let stem = original
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(original)
+            .trim_end_matches(".inf")
+            .trim_end_matches(".INF");
+        let name_match = (!name_generic
+            && (normalize(stem) == name_norm || name_boundary_match(stem, &name_norm)))
+            || name_token_match(stem, &name_tokens);
+        if !name_match {
+            return;
+        }
+        push_leftover(out, seen, Leftover {
+            kind: "driver".into(),
+            label: format!("{original} ({provider})"),
+            size_kb: None,
+            path: published.to_string(),
+            confidence: "medium".into(),
+            reason: "게시자와 이름이 모두 일치하는 드라이버 패키지가 남아 있어요".into(),
+        });
+    };
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            if fields.len() >= 3 {
+                flush(&fields[0], &fields[1], &fields[2], &mut out, &mut seen);
+            }
+            fields.clear();
+            continue;
+        }
+        if let Some((_, value)) = line.split_once(':') {
+            fields.push(value.trim().to_string());
+        }
+    }
+    if fields.len() >= 3 {
+        flush(&fields[0], &fields[1], &fields[2], &mut out, &mut seen);
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn scan_drivers(_query: &LeftoverQuery) -> Vec<Leftover> {
+    Vec::new()
+}
+
+/// pnputil 게시 이름(oem<숫자>.inf) 형식인지 검증한다.
+fn is_published_driver_name(name: &str) -> bool {
+    let lower = name.trim().to_lowercase();
+    let Some(rest) = lower.strip_prefix("oem") else {
+        return false;
+    };
+    let Some(digits) = rest.strip_suffix(".inf") else {
+        return false;
+    };
+    !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
 }
 
 // ---------------------------------------------------------------------------
