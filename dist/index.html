@@ -150,6 +150,23 @@
     max-height:220px;overflow-y:auto;font-size:14px}
   .modal-list div{padding:3px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .modal-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}
+
+  .delete-screen{position:fixed;inset:0;background:var(--bg);z-index:40;display:none;
+    flex-direction:column;padding:28px 34px;overflow-y:auto}
+  .delete-screen.show{display:flex}
+  .delete-screen h1{margin:0 0 4px;font-size:24px}
+  .phase-card{background:var(--surface);border:1px solid var(--border);border-radius:16px;
+    padding:16px 20px;margin-top:18px}
+  .phase-head{display:flex;align-items:center;gap:10px;font-weight:800;font-size:16px}
+  .phase-count{color:var(--muted);font-weight:600;font-size:13px}
+  .phase-list{margin-top:10px}
+  .phase-row{display:flex;align-items:center;gap:12px;padding:8px 2px;
+    border-top:1px solid var(--border);font-size:14px}
+  .phase-row:first-child{border-top:none}
+  .phase-row .grow{flex:1;min-width:0}
+  .phase-path{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .phase-empty{color:var(--muted);padding:10px 2px;font-size:14px}
+  .delete-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}
 </style>
 </head>
 <body>
@@ -280,6 +297,26 @@
   </section>
 </main>
 
+
+<div class="delete-screen" id="deleteScreen">
+  <h1 id="deleteScreenTitle"></h1>
+  <p class="subtitle" id="deleteScreenSub"></p>
+  <div class="phase-card">
+    <div class="phase-head"><span id="phaseProgramsTitle"></span>
+      <span class="phase-count" id="phaseProgramsCount"></span></div>
+    <div class="phase-list" id="phaseProgramsList"></div>
+  </div>
+  <div class="phase-card">
+    <div class="phase-head"><span id="phaseLeftoversTitle"></span>
+      <span class="phase-count" id="phaseLeftoversCount"></span></div>
+    <div class="phase-list" id="phaseLeftoversList"></div>
+  </div>
+  <div class="delete-actions">
+    <button class="btn" id="deleteScreenCancel"></button>
+    <button class="btn primary" id="deleteScreenClose" style="display:none"></button>
+  </div>
+</div>
+
 <div class="batch-bar" id="batchBar">
   <span class="batch-info" id="batchInfo"></span>
   <span class="batch-warn" id="batchWarn"></span>
@@ -356,6 +393,7 @@ const I18N = {
     updateDownloading:"업데이트를 다운로드하는 중이에요…",
     updateInstalling:"설치를 시작해요. 앱이 잠시 종료된 뒤 다시 열려요.",
     updateFailed:"업데이트에 실패했어요. {msg}", manualDownload:"수동 다운로드",
+    deleteScreenTitle:"삭제 진행", phasePrograms:"1단계 · 프로그램 삭제", phaseLeftovers:"2단계 · 잔여 파일 삭제", leftoverWaiting:"프로그램 삭제가 끝나면 잔여 파일을 검사해요.", leftoverNone:"잔여 파일이 없어요.", backToList:"목록으로 돌아가기",
     unknownPublisher:"게시자 없음", sizeUnknown:"-",
   },
   en: {
@@ -402,6 +440,7 @@ const I18N = {
     updateDownloading:"Downloading the update…",
     updateInstalling:"Starting installation. The app will close briefly and reopen.",
     updateFailed:"Update failed. {msg}", manualDownload:"Download manually",
+    deleteScreenTitle:"Deletion progress", phasePrograms:"Step 1 · Uninstall programs", phaseLeftovers:"Step 2 · Delete leftover files", leftoverWaiting:"Leftovers are scanned after uninstalling finishes.", leftoverNone:"No leftover files.", backToList:"Back to list",
     unknownPublisher:"Unknown publisher", sizeUnknown:"-",
   },
   zh: {
@@ -447,6 +486,7 @@ const I18N = {
     updateDownloading:"正在下载更新…",
     updateInstalling:"正在开始安装。程序将短暂关闭后重新打开。",
     updateFailed:"更新失败。{msg}", manualDownload:"手动下载",
+    deleteScreenTitle:"删除进度", phasePrograms:"第1步 · 卸载程序", phaseLeftovers:"第2步 · 删除残留文件", leftoverWaiting:"卸载完成后将检查残留文件。", leftoverNone:"没有残留文件。", backToList:"返回列表",
     unknownPublisher:"无发布者", sizeUnknown:"-",
   },
   ja: {
@@ -492,6 +532,7 @@ const I18N = {
     updateDownloading:"アップデートをダウンロードしています…",
     updateInstalling:"インストールを開始します。アプリが少し終了したあと再び開きます。",
     updateFailed:"アップデートに失敗しました。{msg}", manualDownload:"手動ダウンロード",
+    deleteScreenTitle:"削除の進行", phasePrograms:"1段階 · プログラム削除", phaseLeftovers:"2段階 · 残留ファイル削除", leftoverWaiting:"プログラム削除が終わったら残留ファイルを検査します。", leftoverNone:"残留ファイルはありません。", backToList:"一覧に戻る",
     unknownPublisher:"発行者なし", sizeUnknown:"-",
   },
 };
@@ -734,7 +775,71 @@ function updateProgress() {
 function updateRowStatus(p) {
   const row = document.querySelector(`.row[data-id="${CSS.escape(p.id)}"] .row-status`);
   if (row) row.innerHTML = statusHtml(p);
+  updateDeleteScreenProgram(p);
+  updateDeleteScreenProgramCount();
 }
+
+
+// ---------------------------------------------------------------------------
+// 삭제 전용 화면: 1단계 프로그램 삭제 / 2단계 잔여 파일 삭제를 따로 표시
+// ---------------------------------------------------------------------------
+function openDeleteScreen(programs) {
+  $("deleteScreenTitle").textContent = t("deleteScreenTitle");
+  $("deleteScreenSub").textContent = "";
+  $("phaseProgramsTitle").textContent = t("phasePrograms");
+  $("phaseLeftoversTitle").textContent = t("phaseLeftovers");
+  $("phaseLeftoversCount").textContent = "";
+  $("phaseLeftoversList").innerHTML =
+    `<div class="phase-empty">${esc(t("leftoverWaiting"))}</div>`;
+  $("deleteScreenCancel").textContent = t("cancel");
+  $("deleteScreenCancel").style.display = "";
+  $("deleteScreenClose").textContent = t("backToList");
+  $("deleteScreenClose").style.display = "none";
+  $("phaseProgramsList").innerHTML = programs.map((p) => `
+    <div class="phase-row" data-del-id="${esc(p.id)}">
+      ${avatarHtml(p)}
+      <span class="grow"><div class="prog-name">${esc(p.name)}</div></span>
+      <span class="phase-status"></span>
+    </div>`).join("");
+  for (const p of programs) updateDeleteScreenProgram(p);
+  updateDeleteScreenProgramCount();
+  $("deleteScreen").classList.add("show");
+}
+function updateDeleteScreenProgram(p) {
+  const row = document.querySelector(
+    `#phaseProgramsList .phase-row[data-del-id="${CSS.escape(p.id)}"] .phase-status`);
+  if (row) row.innerHTML = statusHtml(p);
+}
+function updateDeleteScreenProgramCount() {
+  const b = state.batch;
+  if (b) $("phaseProgramsCount").textContent = `${b.finished}/${b.total}`;
+}
+function renderDeleteScreenLeftovers(items, states) {
+  $("phaseLeftoversCount").textContent = items.length ? `${items.length}` : "";
+  if (!items.length) {
+    $("phaseLeftoversList").innerHTML =
+      `<div class="phase-empty">${esc(t("leftoverNone"))}</div>`;
+    return;
+  }
+  $("phaseLeftoversList").innerHTML = items.map((i, idx) => {
+    const st = states[idx] || "waiting";
+    const label = st === "done" ? t("stDone") : st === "failed" ? t("stFailed")
+      : st === "running" ? t("stRunning") : t("stWaiting");
+    const icon = st === "done" ? "✅" : st === "failed" ? "❌"
+      : st === "running" ? "⏳" : "•";
+    return `<div class="phase-row">
+      <span class="grow"><div>${esc(i.label || i.path)}</div>
+      <div class="phase-path">${esc(i.path)}</div></span>
+      <span class="status ${st}">${icon} ${label}</span>
+    </div>`;
+  }).join("");
+}
+$("deleteScreenCancel").addEventListener("click", () => {
+  if (state.batch && state.batch.cancel) state.batch.cancel();
+});
+$("deleteScreenClose").addEventListener("click", () => {
+  $("deleteScreen").classList.remove("show");
+});
 
 async function runBatch(programs, useRestorePoint) {
   const batch = {
@@ -753,10 +858,12 @@ async function runBatch(programs, useRestorePoint) {
   $("progressNote").textContent = "";
   updateProgress();
   updateBatchBar();
+  openDeleteScreen(programs);
 
   // 복원 지점: 기본 켜짐, 생성 중 표시, 실패하면 바로 진행
   if (useRestorePoint) {
     $("progressNote").textContent = t("restoreCreating");
+    $("deleteScreenSub").textContent = t("restoreCreating");
     try {
       const r = await invoke("create_restore_point", { description: "도화가 CLEANER 삭제 전" });
       invoke("add_history", { entry: {
@@ -764,6 +871,7 @@ async function runBatch(programs, useRestorePoint) {
         result: r.success ? "성공" : "실패", detail: r.message, backup_dir: null,
       }}).catch(() => {});
       $("progressNote").textContent = r.success ? r.message : t("restoreFailedProceed");
+      $("deleteScreenSub").textContent = $("progressNote").textContent;
     } catch (e) {
       $("progressNote").textContent = t("restoreFailedProceed");
     }
@@ -855,23 +963,42 @@ async function runBatch(programs, useRestorePoint) {
       const remainItems = [];
       let deletedCount = 0;
       let failedItems = [];
+      const leftoverStates = autoItems.map(() => "waiting");
+      renderDeleteScreenLeftovers(autoItems, leftoverStates);
       if (autoItems.length) {
-        const result = await invoke("delete_leftovers", {
-          items: autoItems.map((i) => ({ kind: i.kind, path: i.path })),
-          useTrash: settings.useTrash,
-        });
-        deletedCount = result.deleted.length;
-        const failedPaths = new Set(result.failed.map((f) => f.path.toLowerCase()));
+        const allDeleted = [];
+        const allFailed = [];
+        let backupDir = null;
+        for (let start = 0; start < autoItems.length; start += 5) {
+          const chunk = autoItems.slice(start, start + 5);
+          chunk.forEach((_, j) => { leftoverStates[start + j] = "running"; });
+          renderDeleteScreenLeftovers(autoItems, leftoverStates);
+          const result = await invoke("delete_leftovers", {
+            items: chunk.map((i) => ({ kind: i.kind, path: i.path })),
+            useTrash: settings.useTrash,
+          });
+          allDeleted.push(...result.deleted);
+          allFailed.push(...result.failed);
+          if (!backupDir && result.backup_dir) backupDir = result.backup_dir;
+          const failedPaths = new Set(result.failed.map((f) => f.path.toLowerCase()));
+          chunk.forEach((item, j) => {
+            leftoverStates[start + j] =
+              failedPaths.has(item.path.toLowerCase()) ? "failed" : "done";
+          });
+          renderDeleteScreenLeftovers(autoItems, leftoverStates);
+        }
+        deletedCount = allDeleted.length;
+        const failedPaths = new Set(allFailed.map((f) => f.path.toLowerCase()));
         failedItems = autoItems.filter((i) => failedPaths.has(i.path.toLowerCase()));
         invoke("add_history", { entry: {
           action: "leftovers",
           target: autoItems.map((i) => i.label).join(", "),
-          result: result.failed.length === 0 ? "성공" : "일부 실패",
-          detail: `프로그램 삭제와 함께 자동 정리: 성공 ${result.deleted.length}개, 실패 ${result.failed.length}개` +
-            (result.failed.length
-              ? " / " + result.failed.map((f) => `${f.path}: ${f.error}`).join(" / ")
+          result: allFailed.length === 0 ? "성공" : "일부 실패",
+          detail: `프로그램 삭제와 함께 자동 정리: 성공 ${allDeleted.length}개, 실패 ${allFailed.length}개` +
+            (allFailed.length
+              ? " / " + allFailed.map((f) => `${f.path}: ${f.error}`).join(" / ")
               : ""),
-          backup_dir: result.backup_dir,
+          backup_dir: backupDir,
         }}).catch(() => {});
       }
       leftoverMsg = " " + t("autoLeftoverDone", {
@@ -883,7 +1010,11 @@ async function runBatch(programs, useRestorePoint) {
       });
     } catch (e) {
       leftoverMsg = " " + String(e && e.message || e);
+      $("phaseLeftoversList").innerHTML =
+        `<div class="phase-empty">${esc(String(e && e.message || e))}</div>`;
     }
+  } else {
+    renderDeleteScreenLeftovers([], []);
   }
 
   $("progressWrap").classList.remove("show");
@@ -893,6 +1024,10 @@ async function runBatch(programs, useRestorePoint) {
        <button class="btn small" id="refreshAfterBtn">${t("refreshListBtn")}</button>
      </div>`);
   $("refreshAfterBtn").addEventListener("click", loadPrograms);
+  $("deleteScreenSub").textContent =
+    t("batchDone", { ok, fail, reboot: reboot ? t("rebootNote") : "" }) + leftoverMsg;
+  $("deleteScreenCancel").style.display = "none";
+  $("deleteScreenClose").style.display = "";
   renderPrograms();
 }
 
