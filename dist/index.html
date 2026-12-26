@@ -85,7 +85,7 @@
     background:var(--surface2);border:1px solid var(--border);color:var(--muted);margin-left:6px;vertical-align:2px}
   .status{font-size:13px;font-weight:700;text-align:center;white-space:nowrap}
   .status.waiting{color:var(--muted)} .status.running{color:var(--accent)}
-  .status.done{color:var(--ok)} .status.failed{color:var(--bad)} .status.cancelled{color:var(--muted)}
+  .status.done{color:var(--ok)} .status.failed{color:var(--bad)} .status.cancelled{color:var(--muted)} .status.scheduled{color:var(--accent)}
   .status-msg{font-size:11px;color:var(--bad);margin-top:2px;max-width:220px;margin-left:auto;line-height:1.35}
 
   /* 검은 알약 버튼 / 흰 알약 보조 버튼 */
@@ -462,12 +462,12 @@ const I18N = {
     programCount:"프로그램 {n}개", selectedCount:"{n}개 선택", totalSize:"예상 용량 {size}",
     colName:"이름", colVersion:"버전", colDate:"설치일", colSize:"크기", colStatus:"상태",
     systemTag:"시스템", noRemoveTag:"삭제 불가",
-    stWaiting:"대기", stRunning:"삭제 중", stDone:"완료", stFailed:"실패", stCancelled:"취소됨",
+    stWaiting:"대기", stRunning:"삭제 중", stDone:"완료", stFailed:"실패", stCancelled:"취소됨", stRebootScheduled:"재부팅 후 삭제 예약",
     deleting:"삭제 중", confirmDeleteTitle:"프로그램 삭제",
     confirmDeleteBody:"아래 {n}개 프로그램을 삭제할까요? 각 프로그램의 원래 제거 프로그램이 실행되고, 삭제 후 관련된 잔여 항목(폴더·바로가기·레지스트리 등)도 전부 함께 삭제돼요.",
     autoLeftoverScanning:"잔여 항목을 검사하고 삭제하는 중이에요…",
     autoLeftoverDone:"잔여 항목 {ok}개를 함께 삭제했어요{failNote}{remainNote}.",
-    autoLeftoverFailNote:", {fail}개는 삭제하지 못했어요",
+    autoLeftoverFailNote:", {fail}개는 삭제하지 못했어요", autoLeftoverScheduledNote:", {n}개는 재부팅 후 삭제 예약했어요",
     autoLeftoverRemainNote:" 주의 항목 {remain}개는 자동 삭제하지 않았어요",
     confirmDeleteBtn:"{n}개 삭제", restoreCreating:"복원 지점을 만드는 중이에요…",
     restoreFailedProceed:"복원 지점을 만들지 못했지만 바로 삭제를 진행해요.",
@@ -553,12 +553,12 @@ const I18N = {
     programCount:"{n} programs", selectedCount:"{n} selected", totalSize:"Estimated size {size}",
     colName:"Name", colVersion:"Version", colDate:"Installed", colSize:"Size", colStatus:"Status",
     systemTag:"System", noRemoveTag:"Cannot remove",
-    stWaiting:"Waiting", stRunning:"Deleting", stDone:"Done", stFailed:"Failed", stCancelled:"Cancelled",
+    stWaiting:"Waiting", stRunning:"Deleting", stDone:"Done", stFailed:"Failed", stCancelled:"Cancelled", stRebootScheduled:"Delete scheduled after reboot",
     deleting:"Deleting", confirmDeleteTitle:"Uninstall programs",
     confirmDeleteBody:"Delete these {n} programs? Each program's own uninstaller will run, and all related leftovers (folders, shortcuts, registry, etc.) will be deleted together.",
     autoLeftoverScanning:"Scanning and deleting leftovers…",
     autoLeftoverDone:"Deleted {ok} leftovers together{failNote}{remainNote}.",
-    autoLeftoverFailNote:", {fail} could not be deleted",
+    autoLeftoverFailNote:", {fail} could not be deleted", autoLeftoverScheduledNote:", {n} scheduled for deletion after reboot",
     autoLeftoverRemainNote:" {remain} caution item(s) were not deleted automatically",
     confirmDeleteBtn:"Delete {n}", restoreCreating:"Creating a restore point…",
     restoreFailedProceed:"Could not create a restore point; proceeding with deletion right away.",
@@ -643,12 +643,12 @@ const I18N = {
     programCount:"{n} 个程序", selectedCount:"已选 {n} 个", totalSize:"预计容量 {size}",
     colName:"名称", colVersion:"版本", colDate:"安装日期", colSize:"大小", colStatus:"状态",
     systemTag:"系统", noRemoveTag:"无法删除",
-    stWaiting:"等待", stRunning:"删除中", stDone:"完成", stFailed:"失败", stCancelled:"已取消",
+    stWaiting:"等待", stRunning:"删除中", stDone:"完成", stFailed:"失败", stCancelled:"已取消", stRebootScheduled:"已预约重启后删除",
     deleting:"删除中", confirmDeleteTitle:"卸载程序",
     confirmDeleteBody:"要删除以下 {n} 个程序吗？将运行每个程序自带的卸载程序，删除后相关的残留项目（文件夹、快捷方式、注册表等）也会全部一起删除。",
     autoLeftoverScanning:"正在检查并删除残留项目…",
     autoLeftoverDone:"已一起删除 {ok} 个残留项目{failNote}{remainNote}。",
-    autoLeftoverFailNote:"，{fail} 个未能删除",
+    autoLeftoverFailNote:"，{fail} 个未能删除", autoLeftoverScheduledNote:"，{n} 个已预约重启后删除",
     autoLeftoverRemainNote:" {remain} 个谨慎项目未自动删除",
     confirmDeleteBtn:"删除 {n} 个", restoreCreating:"正在创建还原点…",
     restoreFailedProceed:"无法创建还原点，将立即进行删除。",
@@ -733,12 +733,12 @@ const I18N = {
     programCount:"プログラム {n} 個", selectedCount:"{n} 個選択", totalSize:"予想容量 {size}",
     colName:"名前", colVersion:"バージョン", colDate:"インストール日", colSize:"サイズ", colStatus:"状態",
     systemTag:"システム", noRemoveTag:"削除不可",
-    stWaiting:"待機", stRunning:"削除中", stDone:"完了", stFailed:"失敗", stCancelled:"キャンセル済み",
+    stWaiting:"待機", stRunning:"削除中", stDone:"完了", stFailed:"失敗", stCancelled:"キャンセル済み", stRebootScheduled:"再起動後に削除予定",
     deleting:"削除中", confirmDeleteTitle:"プログラム削除",
     confirmDeleteBody:"以下の {n} 個のプログラムを削除しますか？各プログラムの削除プログラムが実行され、削除後に関連する残留項目（フォルダー、ショートカット、レジストリなど）もすべて一緒に削除されます。",
     autoLeftoverScanning:"残留項目を検査して削除しています…",
     autoLeftoverDone:"残留項目 {ok} 個を一緒に削除しました{failNote}{remainNote}。",
-    autoLeftoverFailNote:"、{fail} 個は削除できませんでした",
+    autoLeftoverFailNote:"、{fail} 個は削除できませんでした", autoLeftoverScheduledNote:"、{n} 個は再起動後に削除予定です",
     autoLeftoverRemainNote:" 注意項目 {remain} 個は自動削除しませんでした",
     confirmDeleteBtn:"{n} 個を削除", restoreCreating:"復元ポイントを作成しています…",
     restoreFailedProceed:"復元ポイントを作成できませんでしたが、すぐ削除を進めます。",
@@ -1111,8 +1111,10 @@ function renderDeleteScreenLeftovers(items, states, errors) {
   $("phaseLeftoversList").innerHTML = items.map((i, idx) => {
     const st = states[idx] || "waiting";
     const label = st === "done" ? t("stDone") : st === "failed" ? t("stFailed")
+      : st === "scheduled" ? t("stRebootScheduled")
       : st === "running" ? t("stRunning") : t("stWaiting");
     const icon = st === "done" ? "✅" : st === "failed" ? "❌"
+      : st === "scheduled" ? "🔁"
       : st === "running" ? "⏳" : "•";
     return `<div class="phase-row">
       <span class="grow"><div>${esc(i.label || i.path)}<span class="tag">${esc(leftoverKindLabel(i.kind))}</span></div>
@@ -1353,6 +1355,7 @@ async function deleteLeftoversForPrograms(programs) {
   try {
     const autoItems = await collectLeftovers(programs);
     let deletedCount = 0;
+    let scheduledCount = 0;
     let failedItems = [];
     const leftoverStates = autoItems.map(() => "waiting");
     const leftoverErrors = autoItems.map(() => "");
@@ -1360,6 +1363,7 @@ async function deleteLeftoversForPrograms(programs) {
     if (autoItems.length) {
       const allDeleted = [];
       const allFailed = [];
+      const allScheduled = [];
       let backupDir = null;
       for (let start = 0; start < autoItems.length; start += autoItems.length) {
         const chunk = autoItems.slice(start);
@@ -1372,16 +1376,20 @@ async function deleteLeftoversForPrograms(programs) {
         });
         allDeleted.push(...result.deleted);
         allFailed.push(...result.failed);
+        allScheduled.push(...(result.scheduled || []));
         if (!backupDir && result.backup_dir) backupDir = result.backup_dir;
         const failedMap = new Map(result.failed.map((f) => [f.path.toLowerCase(), f.error]));
+        const scheduledSet = new Set((result.scheduled || []).map((x) => x.toLowerCase()));
         chunk.forEach((item, j) => {
           const err = failedMap.get(item.path.toLowerCase());
-          leftoverStates[start + j] = err ? "failed" : "done";
+          leftoverStates[start + j] = err ? "failed"
+            : scheduledSet.has(item.path.toLowerCase()) ? "scheduled" : "done";
           leftoverErrors[start + j] = err || "";
         });
         renderDeleteScreenLeftovers(autoItems, leftoverStates, leftoverErrors);
       }
       deletedCount = allDeleted.length;
+      scheduledCount = allScheduled.length;
       const failedPaths = new Set(allFailed.map((f) => f.path.toLowerCase()));
       failedItems = autoItems.filter((i) => failedPaths.has(i.path.toLowerCase()));
       invoke("add_history", { entry: {
@@ -1389,6 +1397,7 @@ async function deleteLeftoversForPrograms(programs) {
         target: autoItems.map((i) => i.label).join(", "),
         result: allFailed.length === 0 ? "성공" : "일부 실패",
         detail: `프로그램 삭제와 함께 자동 정리: 성공 ${allDeleted.length}개, 실패 ${allFailed.length}개` +
+          (allScheduled.length ? `, 재부팅 후 삭제 예약 ${allScheduled.length}개` : "") +
           (allFailed.length
             ? " / " + allFailed.map((f) => `${f.path}: ${f.error}`).join(" / ")
             : ""),
@@ -1397,8 +1406,10 @@ async function deleteLeftoversForPrograms(programs) {
     }
     return " " + t("autoLeftoverDone", {
       ok: deletedCount,
-      failNote: failedItems.length
-        ? t("autoLeftoverFailNote", { fail: failedItems.length }) : "",
+      failNote: (failedItems.length
+        ? t("autoLeftoverFailNote", { fail: failedItems.length }) : "") +
+        (scheduledCount
+          ? t("autoLeftoverScheduledNote", { n: scheduledCount }) : ""),
       remainNote: "",
     });
   } catch (e) {

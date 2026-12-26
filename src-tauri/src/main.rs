@@ -100,6 +100,9 @@ struct DeleteFailure {
 struct DeleteResult {
     deleted: Vec<String>,
     failed: Vec<DeleteFailure>,
+    /// 지금은 잠겨 있어 재부팅 시 삭제를 예약한 항목 (삭제 완료가 아님)
+    #[serde(default)]
+    scheduled: Vec<String>,
     backup_dir: Option<String>,
 }
 
@@ -1773,6 +1776,45 @@ fn match_confidence(
     None
 }
 
+/// 버전이 붙은 표시 이름("MSI Afterburner 4.6.6")에서도 핵심 단어만 뽑는다.
+/// 흔한 단어와 짧은 단어는 제외해 무관한 항목을 지우지 않는다.
+fn significant_name_tokens(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for token in raw.split(|c: char| !c.is_alphanumeric()) {
+        let norm = normalize(token);
+        if norm.chars().count() >= 5
+            && !norm.chars().all(|c| c.is_ascii_digit())
+            && !is_generic_name(&norm)
+            && !out.contains(&norm)
+        {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+/// 후보 이름의 단어 중 하나가 핵심 단어와 정확히 일치하는지 본다.
+fn name_token_match(candidate: &str, tokens: &[String]) -> bool {
+    if tokens.is_empty() {
+        return false;
+    }
+    candidate
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|token| tokens.contains(&normalize(token)))
+}
+
+/// 게시자 이름의 단어들 (MSI처럼 짧은 게시자도 부모 폴더 판단에만 쓴다).
+fn publisher_tokens(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for token in raw.split(|c: char| !c.is_alphanumeric()) {
+        let norm = normalize(token);
+        if norm.chars().count() >= 3 && !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
 /// 설치 폴더 + AppData/ProgramData 폴더 검사.
 fn scan_folders(query: &LeftoverQuery) -> Vec<Leftover> {
     let mut out = Vec::new();
@@ -1950,32 +1992,35 @@ fn scan_shortcuts(query: &LeftoverQuery) -> Vec<Leftover> {
     }
     let name_generic = is_generic_name(&query.name);
 
-    let mut roots: Vec<PathBuf> = Vec::new();
+    // (루트, 최대 깊이, OneDrive 루트처럼 첫 단계만 바탕화면류로 제한할지)
+    // OneDrive 바탕화면 하위 폴더(File\Utility 등) 안의 바로가기도 찾는다.
+    let mut roots: Vec<(PathBuf, usize, bool)> = Vec::new();
     if let Some(profile) = env_path("USERPROFILE") {
-        roots.push(profile.join("Desktop"));
+        roots.push((profile.join("Desktop"), 5, false));
     }
     if let Some(public) = env_path("PUBLIC") {
-        roots.push(public.join("Desktop"));
+        roots.push((public.join("Desktop"), 5, false));
     }
     if let Some(appdata) = env_path("APPDATA") {
-        roots.push(appdata.join(r"Microsoft\Windows\Start Menu\Programs"));
+        roots.push((appdata.join(r"Microsoft\Windows\Start Menu\Programs"), 5, false));
     }
     if let Some(program_data) = env_path("ProgramData") {
-        roots.push(program_data.join(r"Microsoft\Windows\Start Menu\Programs"));
+        roots.push((program_data.join(r"Microsoft\Windows\Start Menu\Programs"), 5, false));
     }
     // OneDrive로 이동된 실제 바탕화면 등
     for (label, path) in user_shell_folders() {
         if label == "바탕화면" {
-            roots.push(path);
+            roots.push((path, 5, false));
         }
     }
     for var in ["OneDrive", "OneDriveConsumer"] {
         if let Some(p) = env_path(var) {
-            roots.push(p);
+            roots.push((p, 5, true));
         }
     }
+    let name_tokens = significant_name_tokens(&query.name);
 
-    for root in roots {
+    for (root, max_depth, restrict_first) in roots {
         let mut stack: Vec<(PathBuf, usize)> = vec![(root, 0)];
         while let Some((dir, depth)) = stack.pop() {
             let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -1983,8 +2028,22 @@ fn scan_shortcuts(query: &LeftoverQuery) -> Vec<Leftover> {
             };
             for entry in entries.filter_map(|e| e.ok()) {
                 let path = entry.path();
-                if path.is_dir() {
-                    if depth < 3 {
+                let is_symlink = entry
+                    .file_type()
+                    .map(|t| t.is_symlink())
+                    .unwrap_or(false);
+                if path.is_dir() && !is_symlink {
+                    if depth < max_depth {
+                        if restrict_first && depth == 0 {
+                            // OneDrive 전체를 훑지 않고 바탕화면류 폴더만 들어간다.
+                            let dir_name = entry.file_name().to_string_lossy().to_lowercase();
+                            if !matches!(
+                                dir_name.as_str(),
+                                "바탕 화면" | "바탕화면" | "desktop" | "문서" | "documents"
+                            ) {
+                                continue;
+                            }
+                        }
                         stack.push((path, depth + 1));
                     }
                     continue;
@@ -2007,7 +2066,9 @@ fn scan_shortcuts(query: &LeftoverQuery) -> Vec<Leftover> {
                     } else {
                         "high"
                     }
-                } else if !name_generic && name_boundary_match(&stem, &name_norm) {
+                } else if (!name_generic && name_boundary_match(&stem, &name_norm))
+                    || name_token_match(&stem, &name_tokens)
+                {
                     "medium"
                 } else {
                     continue;
@@ -2182,6 +2243,10 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
     let install_match = |data: &str| {
         install_norm.chars().count() >= 6 && normalize(data).contains(&install_norm)
     };
+    // "MSI Afterburner 4.6.6"처럼 버전이 붙으면 전체 이름으로는 키와 안 맞는다.
+    // 핵심 단어(afterburner)로도 찾되, 게시자 폴더 자체는 통째로 지우지 않는다.
+    let name_tokens = significant_name_tokens(&query.name);
+    let pub_tokens = publisher_tokens(&query.publisher);
     let hives: [(&str, RegKey); 2] = [
         ("HKLM", RegKey::predef(HKEY_LOCAL_MACHINE)),
         ("HKCU", RegKey::predef(HKEY_CURRENT_USER)),
@@ -2214,33 +2279,55 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                     // (경로 기반 매칭은 App Paths 등 별도 검사가 담당)
                     continue;
                 }
-                if let Some(conf) = match_confidence(
+                // 게시자 폴더(WOW6432Node\MSI 등)는 다른 제품이 있을 수 있어
+                // 이름이 게시자와 같아도 통째로 지우지 않고 하위만 본다.
+                let first_is_publisher = name_token_match(&first, &pub_tokens)
+                    || (!publisher_norm.is_empty() && normalize(&first) == publisher_norm);
+                let first_conf = match_confidence(
                     &first,
                     &name_norm,
                     &publisher_norm,
                     name_generic,
                     publisher_generic,
-                ) {
-                    push_leftover(&mut out, &mut seen, Leftover {
-                        kind: "registry".into(),
-                        label: first.clone(),
-                        size_kb: None,
-                        path: format!(r"{hive_name}|{prefix}\{first}"),
-                        confidence: conf.into(),
-                        reason: "프로그램/게시자 이름과 일치하는 레지스트리 키예요".into(),
-                    });
-                    continue; // 1단계가 통째로 지워지면 2단계는 중복
+                )
+                .or_else(|| {
+                    if name_token_match(&first, &name_tokens) {
+                        Some("medium")
+                    } else {
+                        None
+                    }
+                });
+                if let Some(conf) = first_conf {
+                    if !first_is_publisher || name_token_match(&first, &name_tokens) {
+                        push_leftover(&mut out, &mut seen, Leftover {
+                            kind: "registry".into(),
+                            label: first.clone(),
+                            size_kb: None,
+                            path: format!(r"{hive_name}|{prefix}\{first}"),
+                            confidence: conf.into(),
+                            reason: "프로그램/게시자 이름과 일치하는 레지스트리 키예요".into(),
+                        });
+                        continue; // 1단계가 통째로 지워지면 2단계는 중복
+                    }
                 }
-                // 2단계
+                // 2단계 (게시자 폴더 아래 프로그램 키 포함)
                 if let Ok(first_key) = hive.open_subkey(format!(r"{prefix}\{first}")) {
                     for second in first_key.enum_keys().filter_map(|r| r.ok()) {
-                        if let Some(conf) = match_confidence(
+                        let second_conf = match_confidence(
                             &second,
                             &name_norm,
                             &publisher_norm,
                             name_generic,
                             publisher_generic,
-                        ) {
+                        )
+                        .or_else(|| {
+                            if name_token_match(&second, &name_tokens) {
+                                Some("medium")
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some(conf) = second_conf {
                             push_leftover(&mut out, &mut seen, Leftover {
                                 kind: "registry".into(),
                                 label: second.clone(),
@@ -2249,6 +2336,28 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                                 confidence: conf.into(),
                                 reason: "프로그램/게시자 이름과 일치하는 레지스트리 키예요".into(),
                             });
+                            continue;
+                        }
+                        // 게시자 폴더 아래 한 단계 더 (예: MSI\Gaming\Afterburner)
+                        if first_is_publisher {
+                            if let Ok(second_key) =
+                                hive.open_subkey(format!(r"{prefix}\{first}\{second}"))
+                            {
+                                for third in second_key.enum_keys().filter_map(|r| r.ok()) {
+                                    if name_token_match(&third, &name_tokens) {
+                                        push_leftover(&mut out, &mut seen, Leftover {
+                                            kind: "registry".into(),
+                                            label: third.clone(),
+                                            size_kb: None,
+                                            path: format!(
+                                                r"{hive_name}|{prefix}\{first}\{second}\{third}"
+                                            ),
+                                            confidence: "medium".into(),
+                                            reason: "게시자 폴더 아래 프로그램 이름과 일치하는 레지스트리 키예요".into(),
+                                        });
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2269,13 +2378,21 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                 if PROTECTED_CLASSES.contains(&sub.to_lowercase().as_str()) {
                     continue;
                 }
-                if let Some(conf) = match_confidence(
+                let class_conf = match_confidence(
                     &sub,
                     &name_norm,
                     &publisher_norm,
                     name_generic,
                     publisher_generic,
-                ) {
+                )
+                .or_else(|| {
+                    if name_token_match(&sub, &name_tokens) {
+                        Some("medium")
+                    } else {
+                        None
+                    }
+                });
+                if let Some(conf) = class_conf {
                     push_leftover(&mut out, &mut seen, Leftover {
                         kind: "registry".into(),
                         label: sub.clone(),
@@ -2539,6 +2656,7 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
     let name_norm = normalize(&query.name);
     let publisher_norm = normalize(&query.publisher);
     let install_lower = expand_env(query.install_location.trim().trim_matches('"')).to_lowercase();
+    let name_tokens = significant_name_tokens(&query.name);
 
     let mut bases: Vec<(PathBuf, &str)> = Vec::new();
     for (var, label) in [
@@ -2590,7 +2708,16 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| entry_name.clone());
             let conf = match_confidence(&entry_name, &name_norm, &publisher_norm, name_generic, publisher_generic)
-                .or_else(|| match_confidence(&stem, &name_norm, &publisher_norm, name_generic, publisher_generic));
+                .or_else(|| match_confidence(&stem, &name_norm, &publisher_norm, name_generic, publisher_generic))
+                .or_else(|| {
+                    if name_token_match(&entry_name, &name_tokens)
+                        || name_token_match(&stem, &name_tokens)
+                    {
+                        Some("medium")
+                    } else {
+                        None
+                    }
+                });
             if let Some(conf) = conf {
                 let is_dir = path.is_dir();
                 push_leftover(&mut out, &mut seen, Leftover {
@@ -2656,7 +2783,9 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                     continue;
                 }
                 let stem = path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                if match_confidence(&stem, &name_norm, &publisher_norm, name_generic, publisher_generic).is_some() {
+                if match_confidence(&stem, &name_norm, &publisher_norm, name_generic, publisher_generic).is_some()
+                    || name_token_match(&stem, &name_tokens)
+                {
                     push_leftover(&mut out, &mut seen, Leftover {
                         kind: "shortcut".into(),
                         label: stem,
@@ -2717,7 +2846,7 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
 
     // AppData Local/Roaming 2~3단계: 이름에 프로그램명이 포함된 파일/폴더
     // (예: Roaming\IObit\...\PhotoCraft.history)
-    if !name_generic && name_norm.chars().count() >= 4 {
+    if (!name_generic && name_norm.chars().count() >= 4) || !name_tokens.is_empty() {
         for var in ["LOCALAPPDATA", "APPDATA"] {
             let Some(base) = env_path(var) else { continue };
             let mut stack: Vec<(PathBuf, usize)> = vec![(base, 0)];
@@ -2735,7 +2864,8 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                         .map(|t| t.is_symlink())
                         .unwrap_or(false);
                     let matched = depth >= 1
-                        && name_boundary_match(&entry_name, &name_norm);
+                        && (name_boundary_match(&entry_name, &name_norm)
+                            || name_token_match(&entry_name, &name_tokens));
                     if matched {
                         let is_dir = path.is_dir() && !is_symlink;
                         push_leftover(&mut out, &mut seen, Leftover {
@@ -3377,6 +3507,237 @@ fn delete_items_parallel(
     (deleted, failed)
 }
 
+
+/// 삭제 대상 폴더 아래 경로로 실행 중인 프로세스를 종료한다.
+/// 시스템 폴더의 프로세스와 우리 앱 자신은 건드리지 않는다. 종료한 개수를 반환.
+#[cfg(windows)]
+fn kill_processes_under(folders: &[PathBuf]) -> u32 {
+    let mut prefixes: Vec<String> = Vec::new();
+    for folder in folders {
+        // 보호/시스템 폴더를 가리키면 프로세스를 건드리지 않는다.
+        // 폴더가 이미 지워졌어도 그 경로로 실행 중인 프로세스는 종료 대상이다.
+        let folder_text = folder.to_string_lossy().to_string();
+        let lower = folder_text.to_lowercase();
+        let looks_system = lower.contains(":\\windows\\")
+            || lower.trim_end_matches('\\').matches('\\').count() < 1;
+        if looks_system
+            || (folder.exists() && validate_fs_delete(&folder_text).is_err())
+        {
+            continue;
+        }
+        let prefix = format!("{}\\", folder.to_string_lossy().trim_end_matches('\\'));
+        if !prefixes.iter().any(|p| p.eq_ignore_ascii_case(&prefix)) {
+            prefixes.push(prefix);
+        }
+        if prefixes.len() >= 20 {
+            break;
+        }
+    }
+    if prefixes.is_empty() {
+        return 0;
+    }
+    let list = prefixes
+        .iter()
+        .map(|p| format!("'{}'", ps_escape(p)))
+        .collect::<Vec<_>>()
+        .join(",");
+    let script = format!(
+        "$n = 0; $prefixes = @({list}); Get-Process | ForEach-Object {{ $proc = $_; if ($proc.Id -eq {self_pid} -or $proc.Id -le 4 -or -not $proc.Path) {{ return }}; if ($proc.Path.StartsWith(($env:SystemRoot + '\\'), [System.StringComparison]::OrdinalIgnoreCase)) {{ return }}; foreach ($pre in $prefixes) {{ if ($proc.Path.StartsWith($pre, [System.StringComparison]::OrdinalIgnoreCase)) {{ try {{ Stop-Process -Id $proc.Id -Force -ErrorAction Stop; $n++ }} catch {{}}; break }} }} }}; Write-Output $n",
+        self_pid = std::process::id()
+    );
+    let killed = match run_powershell(&script, false) {
+        Ok((_, text)) => text
+            .lines()
+            .last()
+            .and_then(|l| l.trim().parse::<u32>().ok())
+            .unwrap_or(0),
+        Err(_) => 0,
+    };
+    if killed > 0 {
+        // 파일 잠금이 풀릴 시간을 잠깐 준다.
+        std::thread::sleep(std::time::Duration::from_millis(600));
+    }
+    killed
+}
+
+#[cfg(not(windows))]
+fn kill_processes_under(_folders: &[PathBuf]) -> u32 {
+    0
+}
+
+/// 삭제 항목에서 프로세스 종료 대상 폴더를 뽑는다.
+/// 폴더 항목 자체와, 실행 파일이 들어 있는 부모 폴더가 대상이다.
+fn fs_target_folders(items: &[DeleteItem]) -> Vec<PathBuf> {
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for item in items {
+        let path = PathBuf::from(item.path.trim().trim_matches('"'));
+        let folder = match item.kind.as_str() {
+            "folder" => Some(path),
+            "file" => {
+                let is_binary = path
+                    .extension()
+                    .map(|e| {
+                        matches!(
+                            e.to_string_lossy().to_lowercase().as_str(),
+                            "exe" | "dll" | "sys"
+                        )
+                    })
+                    .unwrap_or(false);
+                if is_binary {
+                    path.parent().map(|p| p.to_path_buf())
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(folder) = folder {
+            if !folders
+                .iter()
+                .any(|f| f.to_string_lossy().eq_ignore_ascii_case(&folder.to_string_lossy()))
+            {
+                folders.push(folder);
+            }
+        }
+    }
+    folders
+}
+
+fn is_fs_kind(kind: &str) -> bool {
+    matches!(kind, "folder" | "file" | "shortcut")
+}
+
+/// 삭제 전에 잠근 프로세스를 종료하고, 실패하면 한 번 더 종료 후 재시도한다.
+fn delete_with_kill_retry(
+    items: &[DeleteItem],
+    use_trash: bool,
+    backup_dir: Option<&Path>,
+) -> (Vec<String>, Vec<DeleteFailure>) {
+    kill_processes_under(&fs_target_folders(items));
+    let (mut deleted, failed) = delete_items_parallel(items, use_trash, backup_dir);
+    // 파일/폴더 실패만 프로세스 종료 후 한 번 더 시도한다.
+    let failed_paths: HashSet<String> = failed.iter().map(|f| f.path.to_lowercase()).collect();
+    let retry_items: Vec<DeleteItem> = items
+        .iter()
+        .filter(|i| is_fs_kind(&i.kind) && failed_paths.contains(&i.path.to_lowercase()))
+        .cloned()
+        .collect();
+    if retry_items.is_empty() {
+        return (deleted, failed);
+    }
+    kill_processes_under(&fs_target_folders(&retry_items));
+    let (retry_deleted, retry_failed) =
+        delete_items_parallel(&retry_items, use_trash, backup_dir);
+    deleted.extend(retry_deleted);
+    let retry_paths: HashSet<String> =
+        retry_items.iter().map(|i| i.path.to_lowercase()).collect();
+    let mut final_failed: Vec<DeleteFailure> = failed
+        .into_iter()
+        .filter(|f| !retry_paths.contains(&f.path.to_lowercase()))
+        .collect();
+    final_failed.extend(retry_failed);
+    (deleted, final_failed)
+}
+
+/// 잠겨서 못 지운 파일/폴더를 재부팅 시 삭제로 예약한다 (MoveFileExW).
+/// 예약에 성공한 경로와, 그래도 실패한 항목을 나눠 반환한다.
+/// 폴더는 하위 파일부터 예약해야 재부팅 때 비어 있는 폴더까지 지워진다.
+#[cfg(windows)]
+fn schedule_reboot_delete(
+    items: &[DeleteItem],
+    failed: Vec<DeleteFailure>,
+) -> (Vec<String>, Vec<DeleteFailure>) {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(
+            existing: *const u16,
+            new_name: *const u16,
+            flags: u32,
+        ) -> i32;
+    }
+    const MOVEFILE_DELAY_UNTIL_REBOOT: u32 = 0x4;
+
+    let schedule_one = |path: &Path| -> bool {
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            MoveFileExW(
+                wide.as_ptr(),
+                std::ptr::null(),
+                MOVEFILE_DELAY_UNTIL_REBOOT,
+            ) != 0
+        }
+    };
+
+    let mut scheduled: Vec<String> = Vec::new();
+    let mut still_failed: Vec<DeleteFailure> = Vec::new();
+    for failure in failed {
+        let item = items
+            .iter()
+            .find(|i| i.path.eq_ignore_ascii_case(&failure.path));
+        let Some(item) = item.filter(|i| is_fs_kind(&i.kind)) else {
+            still_failed.push(failure);
+            continue;
+        };
+        let Ok(path) = validate_fs_delete(&item.path) else {
+            still_failed.push(failure);
+            continue;
+        };
+        // 하위 항목을 깊은 것부터 모은다.
+        let mut entries: Vec<PathBuf> = Vec::new();
+        if path.is_dir() {
+            let mut stack = vec![path.clone()];
+            while let Some(dir) = stack.pop() {
+                if let Ok(read) = std::fs::read_dir(&dir) {
+                    for entry in read.filter_map(|e| e.ok()) {
+                        let entry_path = entry.path();
+                        let is_symlink = entry
+                            .file_type()
+                            .map(|t| t.is_symlink())
+                            .unwrap_or(false);
+                        if entry_path.is_dir() && !is_symlink {
+                            stack.push(entry_path.clone());
+                        }
+                        entries.push(entry_path);
+                    }
+                }
+            }
+            entries.sort_by_key(|e| std::cmp::Reverse(e.components().count()));
+        }
+        entries.push(path);
+        let mut all_ok = true;
+        for entry in &entries {
+            if !schedule_one(entry) {
+                all_ok = false;
+            }
+        }
+        if all_ok {
+            scheduled.push(failure.path);
+        } else {
+            still_failed.push(DeleteFailure {
+                path: failure.path,
+                error: format!(
+                    "{} (재부팅 시 삭제 예약도 실패했어요. 관리자 권한이 필요할 수 있어요)",
+                    failure.error
+                ),
+            });
+        }
+    }
+    (scheduled, still_failed)
+}
+
+#[cfg(not(windows))]
+fn schedule_reboot_delete(
+    _items: &[DeleteItem],
+    failed: Vec<DeleteFailure>,
+) -> (Vec<String>, Vec<DeleteFailure>) {
+    (Vec::new(), failed)
+}
+
 /// 관리자 권한 헬퍼에 넘기는 삭제 요청.
 #[derive(Serialize, Deserialize)]
 struct ElevatedRequest {
@@ -3462,11 +3823,18 @@ fn elevated_delete_main() -> Option<i32> {
             let _ = std::fs::create_dir_all(dir);
         }
         // 헬퍼 모드에서는 관리자 재시도를 하지 않는다 (무한 재귀 방지).
+        // 관리자 권한이라 잠근 프로세스 종료와 재부팅 예약까지 여기서 한다.
         let (deleted, failed) =
-            delete_items_parallel(&request.items, request.use_trash, backup_dir.as_deref());
+            delete_with_kill_retry(&request.items, request.use_trash, backup_dir.as_deref());
+        let (scheduled, failed) = if request.use_trash {
+            (Vec::new(), failed)
+        } else {
+            schedule_reboot_delete(&request.items, failed)
+        };
         let result = DeleteResult {
             deleted,
             failed,
+            scheduled,
             backup_dir: request.backup_dir.clone(),
         };
         let out = serde_json::to_string(&result)
@@ -3512,7 +3880,8 @@ fn delete_leftovers_impl(
     };
 
     let (mut deleted, failed) =
-        delete_items_parallel(&items, use_trash, backup_dir.as_deref());
+        delete_with_kill_retry(&items, use_trash, backup_dir.as_deref());
+    let mut scheduled: Vec<String> = Vec::new();
 
     // 실패 항목 중 검증 거부/이미 없음이 아닌 것은 관리자 권한으로 한 번 더 시도한다.
     let mut final_failed: Vec<DeleteFailure> = Vec::new();
@@ -3555,16 +3924,25 @@ fn delete_leftovers_impl(
             ) {
                 Ok(result) => {
                     deleted.extend(result.deleted);
+                    scheduled.extend(result.scheduled);
                     final_failed.extend(result.failed);
                 }
                 Err(e) => {
-                    for f in failed {
-                        if retry_paths.contains(&f.path.to_lowercase()) {
-                            final_failed.push(DeleteFailure {
-                                path: f.path,
-                                error: format!("{} (관리자 재시도 실패: {e})", f.error),
-                            });
-                        }
+                    // 관리자 승인이 거부돼도 재부팅 예약은 한 번 시도한다.
+                    let retry_failed: Vec<DeleteFailure> = failed
+                        .into_iter()
+                        .filter(|f| retry_paths.contains(&f.path.to_lowercase()))
+                        .map(|f| DeleteFailure {
+                            path: f.path,
+                            error: format!("{} (관리자 재시도 실패: {e})", f.error),
+                        })
+                        .collect();
+                    if use_trash {
+                        final_failed.extend(retry_failed);
+                    } else {
+                        let (sched, rest) = schedule_reboot_delete(&items, retry_failed);
+                        scheduled.extend(sched);
+                        final_failed.extend(rest);
                     }
                 }
             }
@@ -3574,6 +3952,7 @@ fn delete_leftovers_impl(
     Ok(DeleteResult {
         deleted,
         failed: final_failed,
+        scheduled,
         backup_dir: backup_dir.map(|p| p.to_string_lossy().to_string()),
     })
 }
@@ -4136,25 +4515,9 @@ fn force_prepare_impl(id: &str) -> Result<ForcePrepareResult, String> {
         // 시스템 폴더를 가리키면 프로세스를 건드리지 않는다.
         let safe = !Path::new(&install).exists() || validate_fs_delete(&install).is_ok();
         if safe {
-            let prefix = format!("{}\\", install.trim_end_matches('\\'));
-            let script = format!(
-                "$n = 0; Get-Process | Where-Object {{ $_.Path -and $_.Path.StartsWith('{}', [System.StringComparison]::OrdinalIgnoreCase) }} | ForEach-Object {{ try {{ Stop-Process -Id $_.Id -Force -ErrorAction Stop; $n++ }} catch {{}} }}; Write-Output $n",
-                ps_escape(&prefix)
-            );
-            match run_powershell(&script, false) {
-                Ok((_, text)) => {
-                    killed = text
-                        .lines()
-                        .last()
-                        .and_then(|l| l.trim().parse::<u32>().ok())
-                        .unwrap_or(0);
-                    if killed > 0 {
-                        note = format!("실행 중인 프로세스 {killed}개를 종료했어요. ");
-                        // 파일 잠금이 풀릴 시간을 잠깐 준다.
-                        std::thread::sleep(std::time::Duration::from_millis(600));
-                    }
-                }
-                Err(e) => note = format!("프로세스 종료를 시도하지 못했어요: {e} "),
+            killed = kill_processes_under(&[PathBuf::from(&install)]);
+            if killed > 0 {
+                note = format!("실행 중인 프로세스 {killed}개를 종료했어요. ");
             }
         } else {
             note = "설치 위치가 보호된 폴더라 프로세스를 종료하지 않았어요. ".into();
@@ -5420,6 +5783,7 @@ fn shred_files_impl(paths: Vec<String>) -> DeleteResult {
     DeleteResult {
         deleted,
         failed,
+        scheduled: Vec::new(),
         backup_dir: None,
     }
 }
