@@ -4035,7 +4035,7 @@ fn shred_files_impl(paths: Vec<String>) -> DeleteResult {
 async fn shred_files(paths: Vec<String>) -> Result<DeleteResult, String> {
     tauri::async_runtime::spawn_blocking(move || shred_files_impl(paths))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------
