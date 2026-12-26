@@ -31,6 +31,9 @@ jobs:
         run: '[IO.File]::WriteAllBytes("src-tauri/icons/icon.png", [Convert]::FromBase64String((Get-Content "src-tauri/icons/icon.png.b64" -Raw)))'
       - name: Generate app icons
         run: npm install -g @tauri-apps/cli@^2; tauri icon src-tauri/icons/icon.png
+      - name: Restore high-quality multi-size icon
+        shell: pwsh
+        run: '[IO.File]::WriteAllBytes("src-tauri/icons/icon.ico", [Convert]::FromBase64String((Get-Content "src-tauri/icons/icon.ico.b64" -Raw)))'        
       - name: Build app
         run: tauri build
       - name: Publish release (replace files in the existing release)
