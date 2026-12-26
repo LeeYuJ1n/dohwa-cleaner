@@ -26,6 +26,9 @@ jobs:
             fi
           done
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri        
       - name: Restore app icon
         shell: pwsh
         run: '[IO.File]::WriteAllBytes("src-tauri/icons/icon.png", [Convert]::FromBase64String((Get-Content "src-tauri/icons/icon.png.b64" -Raw)))'
