@@ -793,7 +793,7 @@ const I18N = {
 // ---------------------------------------------------------------------------
 const defaultSettings = {
   restorePoint: true,       // 복원 지점 기본 켜짐
-  useTrash: true,
+  useTrash: false,       // 휴지통 없이 즉시 삭제가 기본
   registryBackup: true,
   quietAttempt: true,
   theme: "light",
@@ -804,6 +804,12 @@ try {
   const saved = JSON.parse(localStorage.getItem("dohwa-cleaner-settings") || "{}");
   for (const key of Object.keys(defaultSettings)) {
     if (key in saved) settings[key] = saved[key];
+  }
+  // 기존 사용자도 한 번은 즉시 삭제로 전환 (이후 설정 변경은 존중)
+  if (!saved.trashDefaultMigrated) {
+    settings.useTrash = false;
+    settings.trashDefaultMigrated = true;
+    localStorage.setItem("dohwa-cleaner-settings", JSON.stringify(settings));
   }
 } catch (e) { /* 기본값 사용 */ }
 
