@@ -1784,6 +1784,38 @@ fn scan_folders(query: &LeftoverQuery) -> Vec<Leftover> {
     out
 }
 
+
+/// User Shell Folders에서 실제 바탕화면/문서/다운로드 경로를 읽는다 (OneDrive 이동 포함).
+#[cfg(windows)]
+fn user_shell_folders() -> Vec<(String, PathBuf)> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let mut out = Vec::new();
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    if let Ok(key) = hkcu.open_subkey(
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+    ) {
+        for (value, label) in [
+            ("Desktop", "바탕화면"),
+            ("Personal", "문서"),
+            ("{374DE290-123F-4565-9164-39C4925E467B}", "다운로드"),
+        ] {
+            if let Ok(raw) = key.get_value::<String, _>(value) {
+                let path = PathBuf::from(expand_env(raw.trim()));
+                if path.is_dir() {
+                    out.push((label.to_string(), path));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn user_shell_folders() -> Vec<(String, PathBuf)> {
+    Vec::new()
+}
+
 /// 바탕화면/시작 메뉴 바로가기 검사 (깊이 제한 재귀).
 fn scan_shortcuts(query: &LeftoverQuery) -> Vec<Leftover> {
     let mut out = Vec::new();
@@ -1806,6 +1838,17 @@ fn scan_shortcuts(query: &LeftoverQuery) -> Vec<Leftover> {
     }
     if let Some(program_data) = env_path("ProgramData") {
         roots.push(program_data.join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    // OneDrive로 이동된 실제 바탕화면 등
+    for (label, path) in user_shell_folders() {
+        if label == "바탕화면" {
+            roots.push(path);
+        }
+    }
+    for var in ["OneDrive", "OneDriveConsumer"] {
+        if let Some(p) = env_path(var) {
+            roots.push(p);
+        }
     }
 
     for root in roots {
@@ -2418,6 +2461,19 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
         bases.push((profile.join("Downloads"), "다운로드"));
         bases.push((profile.join("Desktop"), "바탕화면"));
     }
+    for (label, path) in user_shell_folders() {
+        let label: &'static str = match label.as_str() {
+            "문서" => "문서",
+            "다운로드" => "다운로드",
+            _ => "바탕화면",
+        };
+        bases.push((path, label));
+    }
+    for var in ["OneDrive", "OneDriveConsumer"] {
+        if let Some(p) = env_path(var) {
+            bases.push((p, "OneDrive"));
+        }
+    }
 
     for (base, base_label) in &bases {
         let Ok(entries) = std::fs::read_dir(base) else {
@@ -2511,6 +2567,92 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                         confidence: "low".into(),
                         reason: "최근 항목 바로가기가 남아 있어요".into(),
                     });
+                }
+            }
+        }
+    }
+
+    // MSI 캐시: Windows\Installer\{GUID} 폴더 (GUID는 Uninstall 키와 동일)
+    if let Some(root) = env_path("SystemRoot") {
+        let installer = root.join("Installer");
+        let guid = query.id.as_deref().and_then(|id| {
+            let start = id.find('{')?;
+            let end = id.find('}')?;
+            if end > start { Some(id[start..=end].to_string()) } else { None }
+        });
+        if let Some(guid) = &guid {
+            let path = installer.join(guid);
+            if path.is_dir() {
+                push_leftover(&mut out, &mut seen, Leftover {
+                    kind: "folder".into(),
+                    label: format!("MSI 캐시 {guid}"),
+                    size_kb: leftover_size_kb(&path),
+                    path: path.to_string_lossy().to_string(),
+                    confidence: "high".into(),
+                    reason: "Windows Installer 캐시 폴더가 남아 있어요".into(),
+                });
+            }
+        }
+        // 이름이 일치하는 Installer 하위 폴더
+        if !name_generic && name_norm.chars().count() >= 4 {
+            if let Ok(entries) = std::fs::read_dir(&installer) {
+                for entry in entries.filter_map(|e| e.ok()) {
+                    let path = entry.path();
+                    if !path.is_dir() {
+                        continue;
+                    }
+                    let entry_name = entry.file_name().to_string_lossy().to_string();
+                    if normalize(&entry_name).contains(&name_norm) {
+                        push_leftover(&mut out, &mut seen, Leftover {
+                            kind: "folder".into(),
+                            label: entry_name,
+                            size_kb: leftover_size_kb(&path),
+                            path: path.to_string_lossy().to_string(),
+                            confidence: "medium".into(),
+                            reason: "Windows Installer 폴더에 이름이 일치하는 항목이 있어요".into(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // AppData Local/Roaming 2~3단계: 이름에 프로그램명이 포함된 파일/폴더
+    // (예: Roaming\IObit\...\PhotoCraft.history)
+    if !name_generic && name_norm.chars().count() >= 4 {
+        for var in ["LOCALAPPDATA", "APPDATA"] {
+            let Some(base) = env_path(var) else { continue };
+            let mut stack: Vec<(PathBuf, usize)> = vec![(base, 0)];
+            while let Some((dir, depth)) = stack.pop() {
+                let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+                for entry in entries.filter_map(|e| e.ok()) {
+                    let path = entry.path();
+                    let entry_name = entry.file_name().to_string_lossy().to_string();
+                    // 우리 앱 데이터(백업 .reg 포함)는 제외
+                    if entry_name == "io.github.leeyuj1n.dohwa-cleaner" {
+                        continue;
+                    }
+                    let is_symlink = entry
+                        .file_type()
+                        .map(|t| t.is_symlink())
+                        .unwrap_or(false);
+                    let matched = depth >= 1
+                        && normalize(&entry_name).contains(&name_norm);
+                    if matched {
+                        let is_dir = path.is_dir() && !is_symlink;
+                        push_leftover(&mut out, &mut seen, Leftover {
+                            kind: if is_dir { "folder" } else { "file" }.into(),
+                            label: entry_name,
+                            size_kb: leftover_size_kb(&path),
+                            path: path.to_string_lossy().to_string(),
+                            confidence: "medium".into(),
+                            reason: "AppData 하위에 프로그램 이름이 포함된 항목이 있어요".into(),
+                        });
+                        continue; // 매칭된 폴더 안은 더 들어가지 않음
+                    }
+                    if depth < 2 && path.is_dir() && !is_symlink {
+                        stack.push((path, depth + 1));
+                    }
                 }
             }
         }
@@ -2636,12 +2778,17 @@ fn validate_fs_delete(raw: &str) -> Result<PathBuf, String> {
     if components.len() == 1 && ROOT_DENY.contains(&components[0].as_str()) {
         return Err("시스템 폴더는 삭제할 수 없어요.".into());
     }
-    // Windows 폴더 아래는 전부 거부 (Prefetch .pf 실행 기록만 예외)
+    // Windows 폴더 아래는 전부 거부 (Prefetch .pf, Installer {GUID} 캐시만 예외)
     if components.first().map(|c| c.as_str()) == Some("windows") {
         let is_prefetch = components.len() == 3
             && components[1] == "prefetch"
             && components[2].ends_with(".pf");
-        if !is_prefetch {
+        let is_msi_cache = components.len() >= 3
+            && components[1] == "installer"
+            && components[2].starts_with('{')
+            && components[2].ends_with('}')
+            && components[2].chars().count() == 38;
+        if !is_prefetch && !is_msi_cache {
             return Err("Windows 폴더 안의 항목은 삭제할 수 없어요.".into());
         }
         return Ok(canonical);
@@ -2850,22 +2997,48 @@ fn delete_one_item(
                 .split_once('|')
                 .ok_or_else(|| fail("잘못된 레지스트리 경로예요.".into()))?;
             validate_registry_delete(hive_name, path).map_err(fail)?;
-            let backup_dir = backup_dir.ok_or_else(|| fail("백업 폴더를 만들지 못했어요.".into()))?;
-            let backup_file = backup_dir.join(format!(
-                "{:03}-{}.reg",
-                index,
-                sanitize_file_name(path.rsplit('\\').next().unwrap_or(path))
-            ));
-            // 백업에 성공한 경우에만 삭제한다.
-            export_registry_key(hive_name, path, &backup_file).map_err(fail)?;
+            // 이미 없는 키는 성공으로 본다.
+            {
+                let hive_check = if hive_name == "HKLM" {
+                    RegKey::predef(HKEY_LOCAL_MACHINE)
+                } else {
+                    RegKey::predef(HKEY_CURRENT_USER)
+                };
+                if hive_check.open_subkey(path).is_err() {
+                    return Ok(item.path.clone());
+                }
+            }
+            if let Some(backup_dir) = backup_dir {
+                let backup_file = backup_dir.join(format!(
+                    "{:03}-{}.reg",
+                    index,
+                    sanitize_file_name(path.rsplit('\\').next().unwrap_or(path))
+                ));
+                // 백업 설정이 켜져 있으면 백업에 성공한 경우에만 삭제한다.
+                export_registry_key(hive_name, path, &backup_file).map_err(fail)?;
+            }
             let hive = if hive_name == "HKLM" {
                 RegKey::predef(HKEY_LOCAL_MACHINE)
             } else {
                 RegKey::predef(HKEY_CURRENT_USER)
             };
-            hive.delete_subkey_all(path)
-                .map_err(|e| fail(format!("레지스트리 키 삭제 실패: {e}")))?;
-            Ok(item.path.clone())
+            match hive.delete_subkey_all(path) {
+                Ok(()) => Ok(item.path.clone()),
+                Err(first_err) => {
+                    // WOW6432Node 등 뷰 문제로 실패하면 reg.exe로 한 번 더 시도한다.
+                    let key_name = format!("{hive_name}\\{path}");
+                    let (ok, text) =
+                        run_hidden("reg.exe", &["delete", &key_name, "/f"]).map_err(fail)?;
+                    if ok || hive.open_subkey(path).is_err() {
+                        Ok(item.path.clone())
+                    } else {
+                        Err(fail(format!(
+                            "레지스트리 키 삭제 실패: {first_err} / {}",
+                            text.trim().chars().take(160).collect::<String>()
+                        )))
+                    }
+                }
+            }
         }
         "startup" => {
             let (hive_name, rest) = item
@@ -2884,13 +3057,14 @@ fn delete_one_item(
             if !allowed {
                 return Err(fail("허용되지 않은 시작 프로그램 경로예요.".into()));
             }
-            let backup_dir = backup_dir.ok_or_else(|| fail("백업 폴더를 만들지 못했어요.".into()))?;
-            let backup_file = backup_dir.join(format!(
-                "{:03}-startup-{}.reg",
-                index,
-                sanitize_file_name(value_name)
-            ));
-            export_registry_key(hive_name, key_path, &backup_file).map_err(fail)?;
+            if let Some(backup_dir) = backup_dir {
+                let backup_file = backup_dir.join(format!(
+                    "{:03}-startup-{}.reg",
+                    index,
+                    sanitize_file_name(value_name)
+                ));
+                export_registry_key(hive_name, key_path, &backup_file).map_err(fail)?;
+            }
             let hive = if hive_name == "HKLM" {
                 RegKey::predef(HKEY_LOCAL_MACHINE)
             } else {
@@ -2918,14 +3092,14 @@ fn delete_one_item(
                 .split_once("::")
                 .ok_or_else(|| fail("잘못된 레지스트리 값 경로예요.".into()))?;
             validate_registry_value_delete(hive_name, key_path).map_err(fail)?;
-            let backup_dir = backup_dir.ok_or_else(|| fail("백업 폴더를 만들지 못했어요.".into()))?;
-            let backup_file = backup_dir.join(format!(
-                "{:03}-regvalue-{}.reg",
-                index,
-                sanitize_file_name(key_path.rsplit('\\').next().unwrap_or(key_path))
-            ));
-            // 키 전체를 .reg로 백업한 뒤에만 값을 삭제한다.
-            export_registry_key(hive_name, key_path, &backup_file).map_err(fail)?;
+            if let Some(backup_dir) = backup_dir {
+                let backup_file = backup_dir.join(format!(
+                    "{:03}-regvalue-{}.reg",
+                    index,
+                    sanitize_file_name(key_path.rsplit('\\').next().unwrap_or(key_path))
+                ));
+                export_registry_key(hive_name, key_path, &backup_file).map_err(fail)?;
+            }
             let hive = if hive_name == "HKLM" {
                 RegKey::predef(HKEY_LOCAL_MACHINE)
             } else {
@@ -2954,10 +3128,10 @@ fn delete_one_item(
             if !allowed || value_name != "Path" || segment.is_empty() {
                 return Err(fail("허용되지 않은 PATH 경로예요.".into()));
             }
-            let backup_dir = backup_dir.ok_or_else(|| fail("백업 폴더를 만들지 못했어요.".into()))?;
-            let backup_file = backup_dir.join(format!("{:03}-envpath-{hive_name}.reg", index));
-            // Environment 키를 .reg로 백업한 뒤에만 PATH를 고친다.
-            export_registry_key(hive_name, key_path, &backup_file).map_err(fail)?;
+            if let Some(backup_dir) = backup_dir {
+                let backup_file = backup_dir.join(format!("{:03}-envpath-{hive_name}.reg", index));
+                export_registry_key(hive_name, key_path, &backup_file).map_err(fail)?;
+            }
             let hive = if hive_name == "HKLM" {
                 RegKey::predef(HKEY_LOCAL_MACHINE)
             } else {
@@ -3006,19 +3180,19 @@ fn delete_one_item(
         }
         "service" => {
             let name = validate_external_name(&item.path, false).map_err(fail)?;
-            let backup_dir = backup_dir.ok_or_else(|| fail("백업 폴더를 만들지 못했어요.".into()))?;
-            let backup_file = backup_dir.join(format!(
-                "{:03}-service-{}.reg",
-                index,
-                sanitize_file_name(&name)
-            ));
-            // 서비스 레지스트리 키를 .reg로 백업한 뒤에만 삭제한다.
-            export_registry_key(
-                "HKLM",
-                &format!(r"SYSTEM\CurrentControlSet\Services\{name}"),
-                &backup_file,
-            )
-            .map_err(fail)?;
+            if let Some(backup_dir) = backup_dir {
+                let backup_file = backup_dir.join(format!(
+                    "{:03}-service-{}.reg",
+                    index,
+                    sanitize_file_name(&name)
+                ));
+                export_registry_key(
+                    "HKLM",
+                    &format!(r"SYSTEM\CurrentControlSet\Services\{name}"),
+                    &backup_file,
+                )
+                .map_err(fail)?;
+            }
             let _ = run_hidden("sc.exe", &["stop", &name]);
             let (ok, text) = run_hidden("sc.exe", &["delete", &name]).map_err(fail)?;
             // 1072: 이미 삭제 표시됨 (재부팅 후 사라짐)도 성공으로 본다.
@@ -3215,13 +3389,14 @@ fn delete_leftovers_impl(
     app: AppHandle,
     items: Vec<DeleteItem>,
     use_trash: bool,
+    registry_backup: bool,
 ) -> Result<DeleteResult, String> {
     let app_data = app
         .path()
         .app_data_dir()
         .map_err(|e| format!("앱 데이터 폴더를 찾지 못했어요: {e}"))?;
     // 레지스트리 백업 폴더는 한 번만 만들어 공유한다 (충돌 방지).
-    let needs_backup = items.iter().any(|i| {
+    let needs_backup = registry_backup && items.iter().any(|i| {
         matches!(
             i.kind.as_str(),
             "registry" | "regvalue" | "startup" | "service" | "envpath"
@@ -3310,6 +3485,7 @@ fn delete_leftovers_impl(
     _app: AppHandle,
     _items: Vec<DeleteItem>,
     _use_trash: bool,
+    _registry_backup: bool,
 ) -> Result<DeleteResult, String> {
     Err("잔여 항목 삭제는 Windows에서만 가능해요.".into())
 }
@@ -3319,8 +3495,11 @@ async fn delete_leftovers(
     app: AppHandle,
     items: Vec<DeleteItem>,
     use_trash: bool,
+    registry_backup: bool,
 ) -> Result<DeleteResult, String> {
-    tauri::async_runtime::spawn_blocking(move || delete_leftovers_impl(app, items, use_trash))
+    tauri::async_runtime::spawn_blocking(move || {
+        delete_leftovers_impl(app, items, use_trash, registry_backup)
+    })
         .await
         .map_err(|e| e.to_string())?
 }

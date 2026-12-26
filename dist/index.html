@@ -327,6 +327,13 @@
       </div>
       <div class="setting-row">
         <div class="setting-text">
+          <div class="setting-name" data-i18n="setRegBackup">레지스트리 백업 남기기</div>
+          <div class="setting-desc" data-i18n="setRegBackupDesc">삭제 전에 .reg 백업 파일을 남겨요. 끄면 백업 없이 삭제해요.</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="regBackupCheck"><span class="track"></span><span class="thumb"></span></label>
+      </div>
+      <div class="setting-row">
+        <div class="setting-text">
           <div class="setting-name" data-i18n="setQuiet">조용한 삭제 시도</div>
           <div class="setting-desc" data-i18n="setQuietDesc">창 없이 삭제할 수 있는 프로그램은 조용히 삭제해서 빠르게 진행해요.</div>
         </div>
@@ -429,7 +436,7 @@ const I18N = {
     clearHistory:"기록 지우기", settingsTitle:"설정", settingsSub:"설정은 이 PC에만 저장돼요.",
     setRestore:"삭제 전 복원 지점 만들기",
     setRestoreDesc:"기본으로 켜져 있어요. 만들기에 실패해도 삭제는 바로 진행돼요.",
-    setTrash:"잔여 파일은 휴지통으로 보내기", setTrashDesc:"끄면 잔여 파일과 폴더를 완전히 삭제해요.",
+    setTrash:"잔여 파일은 휴지통으로 보내기", setTrashDesc:"끄면 잔여 파일과 폴더를 완전히 삭제해요.", setRegBackup:"레지스트리 백업 남기기", setRegBackupDesc:"삭제 전에 .reg 백업 파일을 남겨요. 끄면 백업 없이 삭제해요.",
     setQuiet:"조용한 삭제 시도",
     setQuietDesc:"창 없이 삭제할 수 있는 프로그램은 조용히 삭제해서 빠르게 진행해요.",
     setTheme:"테마", themeLight:"밝은 테마", themeDark:"어두운 테마", themeSystem:"시스템 설정",
@@ -520,7 +527,7 @@ const I18N = {
     setRestore:"Create a restore point before deleting",
     setRestoreDesc:"On by default. If it fails, deletion proceeds right away.",
     setTrash:"Send leftover files to the Recycle Bin",
-    setTrashDesc:"When off, leftover files and folders are deleted permanently.",
+    setTrashDesc:"When off, leftover files and folders are deleted permanently.", setRegBackup:"Keep registry backups", setRegBackupDesc:"Save .reg backup files before deleting. When off, deletes without backups.",
     setQuiet:"Try quiet uninstall",
     setQuietDesc:"Programs that support it are removed without windows, which is faster.",
     setTheme:"Theme", themeLight:"Light", themeDark:"Dark", themeSystem:"System",
@@ -610,7 +617,7 @@ const I18N = {
     clearHistory:"清除记录", settingsTitle:"设置", settingsSub:"设置仅保存在这台电脑上。",
     setRestore:"删除前创建还原点",
     setRestoreDesc:"默认开启。即使创建失败，也会立即进行删除。",
-    setTrash:"将残留文件放入回收站", setTrashDesc:"关闭时，残留文件和文件夹将被永久删除。",
+    setTrash:"将残留文件放入回收站", setTrashDesc:"关闭时，残留文件和文件夹将被永久删除。", setRegBackup:"保留注册表备份", setRegBackupDesc:"删除前保存 .reg 备份文件。关闭时不备份直接删除。",
     setQuiet:"尝试静默卸载",
     setQuietDesc:"支持的程序将不显示窗口直接删除，速度更快。",
     setTheme:"主题", themeLight:"浅色主题", themeDark:"深色主题", themeSystem:"系统设置",
@@ -700,7 +707,7 @@ const I18N = {
     clearHistory:"記録を消去", settingsTitle:"設定", settingsSub:"設定はこのPCにのみ保存されます。",
     setRestore:"削除前に復元ポイントを作成",
     setRestoreDesc:"デフォルトでオンです。作成に失敗しても削除はすぐ進みます。",
-    setTrash:"残留ファイルをゴミ箱へ送る", setTrashDesc:"オフにすると残留ファイルとフォルダーを完全に削除します。",
+    setTrash:"残留ファイルをゴミ箱へ送る", setTrashDesc:"オフにすると残留ファイルとフォルダーを完全に削除します。", setRegBackup:"レジストリのバックアップを残す", setRegBackupDesc:"削除前に .reg バックアップを保存します。オフにするとバックアップなしで削除します。",
     setQuiet:"静かな削除を試す",
     setQuietDesc:"対応プログラムはウィンドウなしで削除され、速く進みます。",
     setTheme:"テーマ", themeLight:"明るいテーマ", themeDark:"暗いテーマ", themeSystem:"システム設定",
@@ -787,6 +794,7 @@ const I18N = {
 const defaultSettings = {
   restorePoint: true,       // 복원 지점 기본 켜짐
   useTrash: true,
+  registryBackup: true,
   quietAttempt: true,
   theme: "light",
   language: "ko",
@@ -1336,6 +1344,7 @@ async function deleteLeftoversForPrograms(programs) {
         const result = await invoke("delete_leftovers", {
           items: chunk.map((i) => ({ kind: i.kind, path: i.path })),
           useTrash: settings.useTrash,
+          registryBackup: settings.registryBackup,
         });
         allDeleted.push(...result.deleted);
         allFailed.push(...result.failed);
@@ -1718,6 +1727,10 @@ function bindSettings() {
   $("trashCheck").checked = settings.useTrash;
   $("trashCheck").addEventListener("change", (e) => {
     settings.useTrash = e.target.checked; saveSettings();
+  });
+  $("regBackupCheck").checked = settings.registryBackup;
+  $("regBackupCheck").addEventListener("change", (e) => {
+    settings.registryBackup = e.target.checked; saveSettings();
   });
   $("quietCheck").checked = settings.quietAttempt;
   $("quietCheck").addEventListener("change", (e) => {
