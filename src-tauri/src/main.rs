@@ -4678,6 +4678,245 @@ async fn monitor_install(app: AppHandle) -> Result<Option<MonitorRecord>, String
         .map_err(|e| e.to_string())?
 }
 
+
+// ---------------------------------------------------------------------------
+// 설치 감시 (ON/OFF 토글): 새 프로그램 설치 시 Windows 토스트 알림
+// ---------------------------------------------------------------------------
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+static INSTALL_WATCH_ON: AtomicBool = AtomicBool::new(false);
+static INSTALL_WATCH_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn format_size_kb(kb: Option<u64>) -> String {
+    match kb {
+        None => "알 수 없음".into(),
+        Some(kb) if kb < 1024 => format!("{kb} KB"),
+        Some(kb) if kb < 1024 * 1024 => format!("{:.1} MB", kb as f64 / 1024.0),
+        Some(kb) => format!("{:.2} GB", kb as f64 / 1024.0 / 1024.0),
+    }
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Windows 토스트 알림을 띄운다. 자체 AUMID가 등록돼 있지 않아
+/// PowerShell AUMID를 폴백으로 써서 실제로 표시되게 한다.
+#[cfg(windows)]
+fn show_toast(title: &str, lines: &[String]) {
+    let mut texts = format!("<text>{}</text>", xml_escape(title));
+    for line in lines {
+        texts.push_str(&format!("<text>{}</text>", xml_escape(line)));
+    }
+    let xml = format!(
+        "<toast><visual><binding template=\"ToastGeneric\">{texts}</binding></visual></toast>"
+    );
+    let script = format!(
+        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
+         [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
+         $doc = New-Object Windows.Data.Xml.Dom.XmlDocument; \
+         $doc.LoadXml('{}'); \
+         $toast = [Windows.UI.Notifications.ToastNotification]::new($doc); \
+         [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($toast)",
+        ps_escape(&xml)
+    );
+    let _ = run_powershell(&script, false);
+}
+
+#[cfg(not(windows))]
+fn show_toast(_title: &str, _lines: &[String]) {}
+
+/// 아이콘 추출 없이 Uninstall 목록만 가볍게 읽는다 (감시 폴링용).
+#[cfg(windows)]
+fn list_programs_light() -> Vec<Program> {
+    let mut programs: Vec<Program> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for (hive, root) in UNINSTALL_ROOTS {
+        for program in read_uninstall_root(hive, root) {
+            let key = format!(
+                "{}|{}|{}|{}",
+                program.name.to_lowercase(),
+                program.publisher.to_lowercase(),
+                program.version.to_lowercase(),
+                program.system
+            );
+            if seen.insert(key) {
+                programs.push(program);
+            }
+        }
+    }
+    programs
+}
+
+#[cfg(not(windows))]
+fn list_programs_light() -> Vec<Program> {
+    Vec::new()
+}
+
+fn program_watch_key(p: &Program) -> String {
+    format!(
+        "{}|{}|{}",
+        p.name.to_lowercase(),
+        p.publisher.to_lowercase(),
+        p.version.to_lowercase()
+    )
+}
+
+#[cfg(windows)]
+fn notify_new_program(program: &Program) {
+    let location = if !program.install_location.trim().is_empty() {
+        program.install_location.trim().to_string()
+    } else {
+        // 설치 경로가 없으면 제거 프로그램이 있는 폴더로 대신한다.
+        let (exe, _) = parse_command(&program.uninstall_string);
+        PathBuf::from(&exe)
+            .parent()
+            .map(|d| d.to_string_lossy().to_string())
+            .filter(|d| !d.is_empty())
+            .unwrap_or_else(|| "알 수 없음".into())
+    };
+    let size_kb = program.size_kb.or_else(|| {
+        let path = PathBuf::from(&location);
+        if path.is_dir() {
+            dir_size_kb(&path)
+        } else {
+            None
+        }
+    });
+    let form = if program.is_msi {
+        "MSI"
+    } else if location.to_lowercase().contains(r"\windowsapps\") {
+        "Microsoft Store 앱"
+    } else {
+        "EXE (일반 설치)"
+    };
+    let version = if program.version.trim().is_empty() {
+        String::new()
+    } else {
+        format!(" {}", program.version.trim())
+    };
+    show_toast(
+        &format!("새 프로그램이 설치됐어요: {}{}", program.name, version),
+        &[
+            format!("전체 용량: {} · 형태: {}", format_size_kb(size_kb), form),
+            format!("설치 경로: {location}"),
+        ],
+    );
+}
+
+#[cfg(windows)]
+fn install_watch_thread(app: AppHandle, generation: u64) {
+    let alive = || {
+        INSTALL_WATCH_ON.load(Ordering::SeqCst)
+            && INSTALL_WATCH_GEN.load(Ordering::SeqCst) == generation
+    };
+    // 처음 켤 때 현재 목록을 기준점으로 잡는다 (알림 없음).
+    let mut known: HashSet<String> = list_programs_light()
+        .iter()
+        .map(program_watch_key)
+        .collect();
+    let mut snapshot = take_snapshot();
+    while alive() {
+        // 끄면 빨리 멈추도록 0.5초씩 나눠 잔다 (총 5초 간격 폴링).
+        for _ in 0..10 {
+            if !alive() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        if !alive() {
+            return;
+        }
+        let programs = list_programs_light();
+        let new_programs: Vec<Program> = programs
+            .iter()
+            .filter(|p| !p.system && !known.contains(&program_watch_key(p)))
+            .cloned()
+            .collect();
+        known = programs.iter().map(program_watch_key).collect();
+        if new_programs.is_empty() {
+            continue;
+        }
+        for program in &new_programs {
+            notify_new_program(program);
+        }
+        // 폴더 스냅샷 차이로 monitors.json에도 기록해 삭제 때 활용한다.
+        // 여러 개가 한꺼번에 설치되면 폴더를 누구 것인지 알 수 없어
+        // 그때는 레지스트리 키만 각 프로그램에 기록한다.
+        let after = take_snapshot();
+        let mut new_folders: Vec<String> = after
+            .folders
+            .iter()
+            .filter(|(lower, _)| !snapshot.folders.contains_key(*lower))
+            .map(|(_, original)| original.clone())
+            .collect();
+        new_folders.sort_by_key(|p| p.len());
+        let mut paths: Vec<String> = Vec::new();
+        for folder in new_folders {
+            let lower = folder.to_lowercase();
+            if paths
+                .iter()
+                .any(|kept| lower.starts_with(&format!("{}\\", kept.to_lowercase())))
+            {
+                continue;
+            }
+            paths.push(folder);
+            if paths.len() >= 200 {
+                break;
+            }
+        }
+        let startup_values: Vec<String> = after
+            .run_values
+            .difference(&snapshot.run_values)
+            .cloned()
+            .collect();
+        if let Ok(mut records) = read_monitors(&app) {
+            for program in &new_programs {
+                let single = new_programs.len() == 1;
+                records.retain(|r| normalize(&r.program_name) != normalize(&program.name));
+                records.push(MonitorRecord {
+                    program_name: program.name.clone(),
+                    installer_file: String::new(),
+                    paths: if single { paths.clone() } else { Vec::new() },
+                    registry_keys: vec![program.id.clone()],
+                    startup_values: if single {
+                        startup_values.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    timestamp: now_secs(),
+                });
+            }
+            let _ = write_monitors(&app, &records);
+        }
+        snapshot = after;
+    }
+}
+
+#[tauri::command]
+fn set_install_watch(app: AppHandle, enabled: bool) -> bool {
+    let was_on = INSTALL_WATCH_ON.swap(enabled, Ordering::SeqCst);
+    // 세대를 올려 이전 스레드가 확실히 멈추게 한다.
+    let generation = INSTALL_WATCH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    if enabled && !was_on {
+        #[cfg(windows)]
+        {
+            std::thread::spawn(move || install_watch_thread(app, generation));
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = app;
+            let _ = generation;
+        }
+    }
+    enabled
+}
+
 // ---------------------------------------------------------------------------
 // 도구: 시작 프로그램 관리
 // ---------------------------------------------------------------------------
@@ -5358,6 +5597,7 @@ fn main() {
             list_store_apps,
             remove_store_app,
             monitor_install,
+            set_install_watch,
             list_monitors,
             delete_monitor,
             list_startup_items,

@@ -237,7 +237,7 @@
         <option value="date" data-i18n="sortDate">최근 설치순</option>
       </select>
       <label class="check-label"><input type="checkbox" id="showSystemCheck"><span data-i18n="showSystem">시스템 항목 표시</span></label>
-      <button class="btn" id="monitorBtn" data-i18n="monitorInstall">설치 모니터링</button>
+      <span class="check-label"><span data-i18n="installWatch">설치 모니터링</span><label class="switch"><input type="checkbox" id="installWatchCheck"><span class="track"></span><span class="thumb"></span></label></span>
       <button class="btn" id="refreshBtn" data-i18n="refresh">새로고침</button>
     </div>
     <p class="summary-line" id="programSummary"></p>
@@ -289,6 +289,7 @@
 
     <div class="tool-section">
       <div class="tool-head"><h2 data-i18n="toolMonitors">설치 모니터링 기록</h2><span class="spacer"></span>
+        <button class="btn small" id="monitorBtn" data-i18n="monitorInstall">설치 모니터링</button>
         <button class="btn small" id="monitorsRefreshBtn" data-i18n="refresh">새로고침</button></div>
       <p class="tool-desc" data-i18n="toolMonitorsDesc">모니터링하며 설치한 프로그램은 삭제할 때 기록된 항목까지 함께 지워요.</p>
       <div class="card" id="monitorsCard"></div>
@@ -470,7 +471,7 @@ const I18N = {
     updateFailed:"업데이트에 실패했어요. {msg}", manualDownload:"수동 다운로드",
     deleteScreenTitle:"삭제 진행", phasePrograms:"1단계 · 프로그램 삭제", phaseLeftovers:"2단계 · 잔여 파일 삭제", leftoverWaiting:"프로그램 삭제가 끝나면 잔여 파일을 검사해요.", leftoverNone:"잔여 파일이 없어요.", backToList:"목록으로 돌아가기",
     navTools:"도구",
-    monitorInstall:"설치 모니터링",
+    monitorInstall:"설치 모니터링", installWatch:"설치 모니터링", installWatchOn:"설치 모니터링을 켰어요. 새 프로그램이 설치되면 알림이 떠요.", installWatchOff:"설치 모니터링을 껐어요.",
     monitorRunning:"설치 파일을 고르면 모니터링하며 설치해요. 설치가 끝날 때까지 기다려주세요…",
     monitorDone:"모니터링 완료: {name} (폴더 {paths}개, 레지스트리 {keys}개, 시작 프로그램 {startup}개 기록)",
     monitorCancelled:"설치 모니터링을 취소했어요.",
@@ -561,7 +562,7 @@ const I18N = {
     updateFailed:"Update failed. {msg}", manualDownload:"Download manually",
     deleteScreenTitle:"Deletion progress", phasePrograms:"Step 1 · Uninstall programs", phaseLeftovers:"Step 2 · Delete leftover files", leftoverWaiting:"Leftovers are scanned after uninstalling finishes.", leftoverNone:"No leftover files.", backToList:"Back to list",
     navTools:"Tools",
-    monitorInstall:"Monitor install",
+    monitorInstall:"Monitor install", installWatch:"Install monitoring", installWatchOn:"Install monitoring is on. You will be notified when a new program is installed.", installWatchOff:"Install monitoring is off.",
     monitorRunning:"Pick an installer to install with monitoring. Please wait until it finishes…",
     monitorDone:"Monitoring done: {name} ({paths} folders, {keys} registry keys, {startup} startup items recorded)",
     monitorCancelled:"Install monitoring cancelled.",
@@ -651,7 +652,7 @@ const I18N = {
     updateFailed:"更新失败。{msg}", manualDownload:"手动下载",
     deleteScreenTitle:"删除进度", phasePrograms:"第1步 · 卸载程序", phaseLeftovers:"第2步 · 删除残留文件", leftoverWaiting:"卸载完成后将检查残留文件。", leftoverNone:"没有残留文件。", backToList:"返回列表",
     navTools:"工具",
-    monitorInstall:"安装监控",
+    monitorInstall:"安装监控", installWatch:"安装监控", installWatchOn:"安装监控已开启。新程序安装时将弹出通知。", installWatchOff:"安装监控已关闭。",
     monitorRunning:"选择安装文件后将监控安装。请等待安装完成…",
     monitorDone:"监控完成：{name}（记录文件夹 {paths} 个、注册表 {keys} 个、启动项 {startup} 个）",
     monitorCancelled:"已取消安装监控。",
@@ -741,7 +742,7 @@ const I18N = {
     updateFailed:"アップデートに失敗しました。{msg}", manualDownload:"手動ダウンロード",
     deleteScreenTitle:"削除の進行", phasePrograms:"1段階 · プログラム削除", phaseLeftovers:"2段階 · 残留ファイル削除", leftoverWaiting:"プログラム削除が終わったら残留ファイルを検査します。", leftoverNone:"残留ファイルはありません。", backToList:"一覧に戻る",
     navTools:"ツール",
-    monitorInstall:"インストール監視",
+    monitorInstall:"インストール監視", installWatch:"インストール監視", installWatchOn:"インストール監視をオンにしました。新しいプログラムがインストールされると通知が表示されます。", installWatchOff:"インストール監視をオフにしました。",
     monitorRunning:"インストールファイルを選ぶと監視しながらインストールします。終わるまでお待ちください…",
     monitorDone:"監視完了: {name}（フォルダー {paths} 個、レジストリ {keys} 個、スタートアップ {startup} 個を記録）",
     monitorCancelled:"インストール監視をキャンセルしました。",
@@ -796,6 +797,7 @@ const defaultSettings = {
   useTrash: false,       // 휴지통 없이 즉시 삭제가 기본
   registryBackup: true,
   quietAttempt: true,
+  installWatch: false,   // 설치 모니터링 토글
   theme: "light",
   language: "ko",
 };
@@ -1398,11 +1400,11 @@ async function deleteLeftoversForPrograms(programs) {
 async function runMonitorInstall() {
   const btn = $("monitorBtn");
   btn.disabled = true;
-  showBanner("programBanner", "warn", esc(t("monitorRunning")));
+  showBanner("toolsBanner", "warn", esc(t("monitorRunning")));
   try {
     const record = await invoke("monitor_install");
     if (!record) {
-      showBanner("programBanner", "warn", esc(t("monitorCancelled")));
+      showBanner("toolsBanner", "warn", esc(t("monitorCancelled")));
       return;
     }
     invoke("add_history", { entry: {
@@ -1412,14 +1414,14 @@ async function runMonitorInstall() {
     }}).catch(() => {});
     state.toolsLoaded = false;
     await loadPrograms();
-    showBanner("programBanner", "ok", esc(t("monitorDone", {
+    showBanner("toolsBanner", "ok", esc(t("monitorDone", {
       name: record.program_name,
       paths: record.paths.length,
       keys: record.registry_keys.length,
       startup: record.startup_values.length,
     })));
   } catch (e) {
-    showBanner("programBanner", "err", esc(String(e && e.message || e)));
+    showBanner("toolsBanner", "err", esc(String(e && e.message || e)));
   } finally {
     btn.disabled = false;
   }
@@ -1756,6 +1758,24 @@ function bindSettings() {
     state.toolsLoaded = false;
     if ($("view-tools").classList.contains("active")) loadTools();
   });
+  $("installWatchCheck").checked = !!settings.installWatch;
+  $("installWatchCheck").addEventListener("change", async (e) => {
+    const enabled = e.target.checked;
+    try {
+      await invoke("set_install_watch", { enabled });
+      settings.installWatch = enabled;
+      saveSettings();
+      showBanner("programBanner", "ok",
+        esc(t(enabled ? "installWatchOn" : "installWatchOff")));
+    } catch (err) {
+      e.target.checked = !enabled;
+      showBanner("programBanner", "err", esc(String(err && err.message || err)));
+    }
+  });
+  // 앱 시작 시 저장된 토글 상태를 백엔드에 다시 전달
+  if (settings.installWatch) {
+    invoke("set_install_watch", { enabled: true }).catch(() => {});
+  }
   $("checkUpdateBtn").addEventListener("click", () => checkUpdate(true));
   $("downloadUpdateBtn").addEventListener("click", installUpdate);
   $("updateNowBtn").addEventListener("click", installUpdate);

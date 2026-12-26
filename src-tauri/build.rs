@@ -28,6 +28,7 @@ fn main() {
                 "list_store_apps",
                 "remove_store_app",
                 "monitor_install",
+                "set_install_watch",
                 "list_monitors",
                 "delete_monitor",
                 "list_startup_items",
