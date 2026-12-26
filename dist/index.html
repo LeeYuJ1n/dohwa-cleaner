@@ -502,6 +502,7 @@ const I18N = {
     actStore:"스토어 앱 삭제",
     actShred:"파일 파쇄",
     actMonitor:"설치 모니터링",
+    kindFolder:"폴더", kindFile:"파일", kindShortcut:"바로가기", kindRegistry:"레지스트리", kindRegvalue:"레지스트리 값", kindStartup:"시작 프로그램", kindService:"서비스", kindTask:"예약 작업", kindFirewall:"방화벽", kindEnvpath:"PATH",
     unknownPublisher:"게시자 없음", sizeUnknown:"-",
   },
   en: {
@@ -592,6 +593,7 @@ const I18N = {
     actStore:"Store app removal",
     actShred:"File shredding",
     actMonitor:"Install monitoring",
+    kindFolder:"Folder", kindFile:"File", kindShortcut:"Shortcut", kindRegistry:"Registry", kindRegvalue:"Registry value", kindStartup:"Startup", kindService:"Service", kindTask:"Task", kindFirewall:"Firewall", kindEnvpath:"PATH",
     unknownPublisher:"Unknown publisher", sizeUnknown:"-",
   },
   zh: {
@@ -681,6 +683,7 @@ const I18N = {
     actStore:"商店应用删除",
     actShred:"文件粉碎",
     actMonitor:"安装监控",
+    kindFolder:"文件夹", kindFile:"文件", kindShortcut:"快捷方式", kindRegistry:"注册表", kindRegvalue:"注册表值", kindStartup:"启动项", kindService:"服务", kindTask:"计划任务", kindFirewall:"防火墙", kindEnvpath:"PATH",
     unknownPublisher:"无发布者", sizeUnknown:"-",
   },
   ja: {
@@ -770,6 +773,7 @@ const I18N = {
     actStore:"ストアアプリ削除",
     actShred:"ファイル破砕",
     actMonitor:"インストール監視",
+    kindFolder:"フォルダー", kindFile:"ファイル", kindShortcut:"ショートカット", kindRegistry:"レジストリ", kindRegvalue:"レジストリ値", kindStartup:"スタートアップ", kindService:"サービス", kindTask:"タスク", kindFirewall:"ファイアウォール", kindEnvpath:"PATH",
     unknownPublisher:"発行者なし", sizeUnknown:"-",
   },
 };
@@ -1057,6 +1061,13 @@ function updateDeleteScreenProgramCount() {
   const b = state.batch;
   if (b) $("phaseProgramsCount").textContent = `${b.finished}/${b.total}`;
 }
+function leftoverKindLabel(kind) {
+  const map = { folder: "kindFolder", file: "kindFile", shortcut: "kindShortcut",
+    registry: "kindRegistry", regvalue: "kindRegvalue", startup: "kindStartup",
+    service: "kindService", task: "kindTask", firewall: "kindFirewall",
+    envpath: "kindEnvpath" };
+  return map[kind] ? t(map[kind]) : kind;
+}
 function renderDeleteScreenLeftovers(items, states) {
   $("phaseLeftoversCount").textContent = items.length ? `${items.length}` : "";
   if (!items.length) {
@@ -1071,7 +1082,7 @@ function renderDeleteScreenLeftovers(items, states) {
     const icon = st === "done" ? "✅" : st === "failed" ? "❌"
       : st === "running" ? "⏳" : "•";
     return `<div class="phase-row">
-      <span class="grow"><div>${esc(i.label || i.path)}</div>
+      <span class="grow"><div>${esc(i.label || i.path)}<span class="tag">${esc(leftoverKindLabel(i.kind))}</span></div>
       <div class="phase-path">${esc(i.path)}</div></span>
       <span class="status ${st}">${icon} ${label}</span>
     </div>`;
@@ -1315,8 +1326,8 @@ async function deleteLeftoversForPrograms(programs) {
       const allDeleted = [];
       const allFailed = [];
       let backupDir = null;
-      for (let start = 0; start < autoItems.length; start += 5) {
-        const chunk = autoItems.slice(start, start + 5);
+      for (let start = 0; start < autoItems.length; start += autoItems.length) {
+        const chunk = autoItems.slice(start);
         chunk.forEach((_, j) => { leftoverStates[start + j] = "running"; });
         renderDeleteScreenLeftovers(autoItems, leftoverStates);
         const result = await invoke("delete_leftovers", {

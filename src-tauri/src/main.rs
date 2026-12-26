@@ -70,10 +70,12 @@ struct LeftoverQuery {
 
 #[derive(Serialize, Clone)]
 struct Leftover {
-    /// folder | file | shortcut | registry | startup | service | task | firewall
+    /// folder | file | shortcut | registry | regvalue | startup | service |
+    /// task | firewall | envpath
     kind: String,
-    /// 파일 경로 또는 "HKLM\SOFTWARE\..." 레지스트리 경로.
-    /// startup은 "HKCU\...\Run::값이름" 형태.
+    /// 파일 경로 또는 "HKLM|SOFTWARE\..." 레지스트리 경로.
+    /// startup/regvalue는 "HKCU|...\Run::값이름",
+    /// envpath는 "HKLM|...\Environment::Path::구간" 형태.
     path: String,
     label: String,
     /// high(확실) | medium(보통) | low(주의)
@@ -82,19 +84,19 @@ struct Leftover {
     size_kb: Option<u64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 struct DeleteItem {
     kind: String,
     path: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone)]
 struct DeleteFailure {
     path: String,
     error: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct DeleteResult {
     deleted: Vec<String>,
     failed: Vec<DeleteFailure>,
@@ -1614,6 +1616,39 @@ fn push_leftover(list: &mut Vec<Leftover>, seen: &mut HashSet<String>, item: Lef
     }
 }
 
+
+/// 후보 이름이 프로그램명/게시자와 일치하면 신뢰도를 반환한다.
+/// 일반명(흔한 이름)은 매칭에서 제외해 다른 프로그램과 헷갈리지 않게 한다.
+fn match_confidence(
+    candidate: &str,
+    name_norm: &str,
+    publisher_norm: &str,
+    name_generic: bool,
+    publisher_generic: bool,
+) -> Option<&'static str> {
+    let cand = normalize(candidate);
+    if cand.is_empty() {
+        return None;
+    }
+    if !name_generic && !name_norm.is_empty() {
+        if cand == name_norm {
+            return Some("medium");
+        }
+        if name_norm.chars().count() >= 4 && cand.contains(name_norm) {
+            return Some("low");
+        }
+    }
+    if !publisher_generic && !publisher_norm.is_empty() {
+        if cand == publisher_norm {
+            return Some("low");
+        }
+        if publisher_norm.chars().count() >= 4 && cand.contains(publisher_norm) {
+            return Some("low");
+        }
+    }
+    None
+}
+
 /// 설치 폴더 + AppData/ProgramData 폴더 검사.
 fn scan_folders(query: &LeftoverQuery) -> Vec<Leftover> {
     let mut out = Vec::new();
@@ -1964,26 +1999,543 @@ fn scan_registry(query: &LeftoverQuery) -> Vec<Leftover> {
     out
 }
 
+
+/// 레지스트리 심층 검사: SOFTWARE 1~2단계 이름 매칭, Classes/CLSID,
+/// App Paths, SharedDLLs, Shell Extensions, ContextMenuHandlers, MuiCache.
+#[cfg(windows)]
+fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    use winreg::RegKey;
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let name_generic = is_generic_name(&query.name);
+    let publisher_generic = is_generic_name(&query.publisher);
+    let name_norm = normalize(&query.name);
+    let publisher_norm = normalize(&query.publisher);
+    let install_norm = normalize(&query.install_location);
+    let install_match = |data: &str| {
+        install_norm.chars().count() >= 6 && normalize(data).contains(&install_norm)
+    };
+    let hives: [(&str, RegKey); 2] = [
+        ("HKLM", RegKey::predef(HKEY_LOCAL_MACHINE)),
+        ("HKCU", RegKey::predef(HKEY_CURRENT_USER)),
+    ];
+    // 1단계에서 이름 매칭을 하지 않는 보호/공용 키
+    const PROTECTED_FIRST: [&str; 8] = [
+        "classes",
+        "microsoft",
+        "policies",
+        "windows",
+        "wow6432node",
+        "clients",
+        "registeredapplications",
+        "odbc",
+    ];
+
+    for (hive_name, hive) in &hives {
+        // 1) SOFTWARE 및 WOW6432Node 1~2단계 하위 키 이름 매칭
+        for prefix in [r"SOFTWARE", r"SOFTWARE\WOW6432Node"] {
+            let Ok(root) = hive.open_subkey(prefix) else {
+                continue;
+            };
+            for first in root.enum_keys().filter_map(|r| r.ok()) {
+                if out.len() > 400 {
+                    return out;
+                }
+                let first_lower = first.to_lowercase();
+                if PROTECTED_FIRST.contains(&first_lower.as_str()) {
+                    // Microsoft는 2단계만 검사 (Windows 하위는 제외)
+                    if first_lower == "microsoft" {
+                        if let Ok(ms) = hive.open_subkey(format!(r"{prefix}\{first}")) {
+                            for second in ms.enum_keys().filter_map(|r| r.ok()) {
+                                if second.to_lowercase() == "windows" {
+                                    continue;
+                                }
+                                if let Some(conf) = match_confidence(
+                                    &second,
+                                    &name_norm,
+                                    &publisher_norm,
+                                    name_generic,
+                                    publisher_generic,
+                                ) {
+                                    push_leftover(&mut out, &mut seen, Leftover {
+                                        kind: "registry".into(),
+                                        label: second.clone(),
+                                        size_kb: None,
+                                        path: format!(r"{hive_name}|{prefix}\{first}\{second}"),
+                                        confidence: conf.into(),
+                                        reason: "Microsoft 아래 프로그램 이름과 일치하는 레지스트리 키예요".into(),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if let Some(conf) = match_confidence(
+                    &first,
+                    &name_norm,
+                    &publisher_norm,
+                    name_generic,
+                    publisher_generic,
+                ) {
+                    push_leftover(&mut out, &mut seen, Leftover {
+                        kind: "registry".into(),
+                        label: first.clone(),
+                        size_kb: None,
+                        path: format!(r"{hive_name}|{prefix}\{first}"),
+                        confidence: conf.into(),
+                        reason: "프로그램/게시자 이름과 일치하는 레지스트리 키예요".into(),
+                    });
+                    continue; // 1단계가 통째로 지워지면 2단계는 중복
+                }
+                // 2단계
+                if let Ok(first_key) = hive.open_subkey(format!(r"{prefix}\{first}")) {
+                    for second in first_key.enum_keys().filter_map(|r| r.ok()) {
+                        if let Some(conf) = match_confidence(
+                            &second,
+                            &name_norm,
+                            &publisher_norm,
+                            name_generic,
+                            publisher_generic,
+                        ) {
+                            push_leftover(&mut out, &mut seen, Leftover {
+                                kind: "registry".into(),
+                                label: second.clone(),
+                                size_kb: None,
+                                path: format!(r"{hive_name}|{prefix}\{first}\{second}"),
+                                confidence: conf.into(),
+                                reason: "프로그램/게시자 이름과 일치하는 레지스트리 키예요".into(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2) Classes 하위 키 이름 매칭 (CLSID 등 공용 루트 제외)
+        const PROTECTED_CLASSES: [&str; 12] = [
+            "clsid", "interface", "typelib", "appid", "component categories",
+            "*", "directory", "drive", "folder", "allfilesystemobjects",
+            "desktopbackground", "lnkfile",
+        ];
+        for prefix in [r"SOFTWARE\Classes", r"SOFTWARE\WOW6432Node\Classes"] {
+            let Ok(root) = hive.open_subkey(prefix) else {
+                continue;
+            };
+            for sub in root.enum_keys().filter_map(|r| r.ok()) {
+                if PROTECTED_CLASSES.contains(&sub.to_lowercase().as_str()) {
+                    continue;
+                }
+                if let Some(conf) = match_confidence(
+                    &sub,
+                    &name_norm,
+                    &publisher_norm,
+                    name_generic,
+                    publisher_generic,
+                ) {
+                    push_leftover(&mut out, &mut seen, Leftover {
+                        kind: "registry".into(),
+                        label: sub.clone(),
+                        size_kb: None,
+                        path: format!(r"{hive_name}|{prefix}\{sub}"),
+                        confidence: conf.into(),
+                        reason: "파일 연결/클래스 등록 이름이 일치해요".into(),
+                    });
+                }
+            }
+        }
+
+        // 3) Classes\CLSID: 서버 경로가 설치 폴더를 가리키는 COM 등록
+        for prefix in [
+            r"SOFTWARE\Classes\CLSID",
+            r"SOFTWARE\WOW6432Node\Classes\CLSID",
+        ] {
+            let Ok(root) = hive.open_subkey(prefix) else {
+                continue;
+            };
+            for clsid in root.enum_keys().filter_map(|r| r.ok()) {
+                if out.len() > 400 {
+                    return out;
+                }
+                let mut matched = false;
+                for server in ["InprocServer32", "LocalServer32"] {
+                    if let Ok(key) = hive.open_subkey(format!(r"{prefix}\{clsid}\{server}")) {
+                        let data: String = key.get_value::<String, _>("").unwrap_or_default();
+                        if install_match(&data) {
+                            matched = true;
+                            break;
+                        }
+                    }
+                }
+                if matched {
+                    push_leftover(&mut out, &mut seen, Leftover {
+                        kind: "registry".into(),
+                        label: format!("COM 등록 {clsid}"),
+                        size_kb: None,
+                        path: format!(r"{hive_name}|{prefix}\{clsid}"),
+                        confidence: "high".into(),
+                        reason: "COM 서버 경로가 설치 폴더를 가리켜요".into(),
+                    });
+                }
+            }
+        }
+
+        // 4) App Paths: 기본값 경로가 설치 폴더 포함 또는 이름 매칭
+        for prefix in [
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths",
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths",
+        ] {
+            let Ok(root) = hive.open_subkey(prefix) else {
+                continue;
+            };
+            for sub in root.enum_keys().filter_map(|r| r.ok()) {
+                let data = hive
+                    .open_subkey(format!(r"{prefix}\{sub}"))
+                    .and_then(|k| k.get_value::<String, _>(""))
+                    .unwrap_or_default();
+                let stem = sub.trim_end_matches(".exe").trim_end_matches(".EXE");
+                let conf = if install_match(&data) {
+                    Some("high")
+                } else {
+                    match_confidence(stem, &name_norm, &publisher_norm, name_generic, publisher_generic)
+                };
+                if let Some(conf) = conf {
+                    push_leftover(&mut out, &mut seen, Leftover {
+                        kind: "registry".into(),
+                        label: sub.clone(),
+                        size_kb: None,
+                        path: format!(r"{hive_name}|{prefix}\{sub}"),
+                        confidence: conf.into(),
+                        reason: "App Paths 등록이 설치 폴더를 가리켜요".into(),
+                    });
+                }
+            }
+        }
+
+        // 5) SharedDLLs 값: 값 이름(경로)이 설치 폴더 포함
+        for prefix in [
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\SharedDLLs",
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\SharedDLLs",
+        ] {
+            if let Ok(key) = hive.open_subkey(prefix) {
+                for (value_name, _) in key.enum_values().filter_map(|r| r.ok()) {
+                    if install_match(&value_name) {
+                        push_leftover(&mut out, &mut seen, Leftover {
+                            kind: "regvalue".into(),
+                            label: value_name.clone(),
+                            size_kb: None,
+                            path: format!(r"{hive_name}|{prefix}::{value_name}"),
+                            confidence: "high".into(),
+                            reason: "SharedDLLs 등록 경로가 설치 폴더예요".into(),
+                        });
+                    }
+                }
+            }
+        }
+
+        // 6) Shell Extensions Approved 값: 데이터(이름) 매칭
+        for prefix in [
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Extensions\Approved",
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Explorer\Shell Extensions\Approved",
+        ] {
+            if let Ok(key) = hive.open_subkey(prefix) {
+                for (value_name, _) in key.enum_values().filter_map(|r| r.ok()) {
+                    let data: String = key.get_value::<String, _>(&value_name).unwrap_or_default();
+                    if match_confidence(&data, &name_norm, &publisher_norm, name_generic, publisher_generic).is_some() {
+                        push_leftover(&mut out, &mut seen, Leftover {
+                            kind: "regvalue".into(),
+                            label: data.clone(),
+                            size_kb: None,
+                            path: format!(r"{hive_name}|{prefix}::{value_name}"),
+                            confidence: "medium".into(),
+                            reason: "탐색기 확장 승인 목록에 이름이 남아 있어요".into(),
+                        });
+                    }
+                }
+            }
+        }
+
+        // 7) ContextMenuHandlers 하위 키 이름 매칭 / CLSID 서버 경로 매칭
+        for base in ["*", "Directory", "Directory\\Background", "Drive", "Folder", "AllFilesystemObjects"] {
+            for prefix in [
+                format!(r"SOFTWARE\Classes\{base}\shellex\ContextMenuHandlers"),
+                format!(r"SOFTWARE\WOW6432Node\Classes\{base}\shellex\ContextMenuHandlers"),
+            ] {
+                let Ok(root) = hive.open_subkey(&prefix) else {
+                    continue;
+                };
+                for sub in root.enum_keys().filter_map(|r| r.ok()) {
+                    let mut conf = match_confidence(
+                        &sub,
+                        &name_norm,
+                        &publisher_norm,
+                        name_generic,
+                        publisher_generic,
+                    );
+                    if conf.is_none() {
+                        // 기본값이 CLSID면 그 서버 경로가 설치 폴더인지 확인
+                        let clsid = hive
+                            .open_subkey(format!(r"{prefix}\{sub}"))
+                            .and_then(|k| k.get_value::<String, _>(""))
+                            .unwrap_or_default();
+                        if clsid.starts_with('{') {
+                            for server in ["InprocServer32", "LocalServer32"] {
+                                if let Ok(key) = hive.open_subkey(format!(
+                                    r"SOFTWARE\Classes\CLSID\{clsid}\{server}"
+                                )) {
+                                    let data: String =
+                                        key.get_value::<String, _>("").unwrap_or_default();
+                                    if install_match(&data) {
+                                        conf = Some("high");
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(conf) = conf {
+                        push_leftover(&mut out, &mut seen, Leftover {
+                            kind: "registry".into(),
+                            label: sub.clone(),
+                            size_kb: None,
+                            path: format!(r"{hive_name}|{prefix}\{sub}"),
+                            confidence: conf.into(),
+                            reason: "우클릭 메뉴 확장 등록이 남아 있어요".into(),
+                        });
+                    }
+                }
+            }
+        }
+
+        // 8) MuiCache 값: 값 이름 경로가 설치 폴더 포함
+        for prefix in [
+            r"SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache",
+            r"SOFTWARE\Microsoft\Windows\ShellNoRoam\MUICache",
+        ] {
+            if let Ok(key) = hive.open_subkey(prefix) {
+                for (value_name, _) in key.enum_values().filter_map(|r| r.ok()) {
+                    if install_match(&value_name) {
+                        push_leftover(&mut out, &mut seen, Leftover {
+                            kind: "regvalue".into(),
+                            label: value_name.clone(),
+                            size_kb: None,
+                            path: format!(r"{hive_name}|{prefix}::{value_name}"),
+                            confidence: "medium".into(),
+                            reason: "실행 기록(MuiCache)에 설치 폴더 경로가 남아 있어요".into(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn scan_registry_deep(_query: &LeftoverQuery) -> Vec<Leftover> {
+    Vec::new()
+}
+
+/// 환경 변수 PATH에 설치 폴더 구간이 남아 있는지 검사.
+#[cfg(windows)]
+fn scan_env_path(query: &LeftoverQuery) -> Vec<Leftover> {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    use winreg::RegKey;
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let install_norm = normalize(&query.install_location);
+    if install_norm.chars().count() < 6 {
+        return out;
+    }
+    let targets: [(&str, RegKey, &str); 2] = [
+        (
+            "HKLM",
+            RegKey::predef(HKEY_LOCAL_MACHINE),
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        ),
+        ("HKCU", RegKey::predef(HKEY_CURRENT_USER), "Environment"),
+    ];
+    for (hive_name, hive, key_path) in &targets {
+        let Ok(key) = hive.open_subkey(key_path) else {
+            continue;
+        };
+        let data: String = key.get_value::<String, _>("Path").unwrap_or_default();
+        for segment in data.split(';') {
+            let seg = segment.trim();
+            if seg.is_empty() {
+                continue;
+            }
+            let seg_norm = normalize(&expand_env(seg));
+            if seg_norm == install_norm || seg_norm.starts_with(&install_norm) {
+                push_leftover(&mut out, &mut seen, Leftover {
+                    kind: "envpath".into(),
+                    label: format!("PATH: {seg}"),
+                    size_kb: None,
+                    path: format!(r"{hive_name}|{key_path}::Path::{seg}"),
+                    confidence: "high".into(),
+                    reason: "환경 변수 PATH에 설치 폴더가 남아 있어요".into(),
+                });
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn scan_env_path(_query: &LeftoverQuery) -> Vec<Leftover> {
+    Vec::new()
+}
+
+/// 파일시스템 확장 검사: 주요 폴더 1단계 이름 매칭, Prefetch, Recent.
+fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let name_generic = is_generic_name(&query.name);
+    let publisher_generic = is_generic_name(&query.publisher);
+    let name_norm = normalize(&query.name);
+    let publisher_norm = normalize(&query.publisher);
+    let install_lower = expand_env(query.install_location.trim().trim_matches('"')).to_lowercase();
+
+    let mut bases: Vec<(PathBuf, &str)> = Vec::new();
+    for (var, label) in [
+        ("ProgramFiles", "Program Files"),
+        ("ProgramFiles(x86)", "Program Files (x86)"),
+        ("ProgramData", "ProgramData"),
+        ("LOCALAPPDATA", "AppData Local"),
+        ("APPDATA", "AppData Roaming"),
+        ("TEMP", "Temp"),
+        ("PUBLIC", "Public"),
+    ] {
+        if let Some(p) = env_path(var) {
+            bases.push((p, label));
+        }
+    }
+    if let Some(profile) = env_path("USERPROFILE") {
+        bases.push((profile.join("Documents"), "문서"));
+        bases.push((profile.join("Downloads"), "다운로드"));
+        bases.push((profile.join("Desktop"), "바탕화면"));
+    }
+
+    for (base, base_label) in &bases {
+        let Ok(entries) = std::fs::read_dir(base) else {
+            continue;
+        };
+        for entry in entries.filter_map(|e| e.ok()) {
+            let path = entry.path();
+            if !install_lower.is_empty()
+                && path.to_string_lossy().to_lowercase() == install_lower
+            {
+                continue; // 설치 폴더는 scan_folders가 담당
+            }
+            let entry_name = entry.file_name().to_string_lossy().to_string();
+            let stem = path
+                .file_stem()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| entry_name.clone());
+            let conf = match_confidence(&entry_name, &name_norm, &publisher_norm, name_generic, publisher_generic)
+                .or_else(|| match_confidence(&stem, &name_norm, &publisher_norm, name_generic, publisher_generic));
+            if let Some(conf) = conf {
+                let is_dir = path.is_dir();
+                push_leftover(&mut out, &mut seen, Leftover {
+                    kind: if is_dir { "folder" } else { "file" }.into(),
+                    label: entry_name,
+                    size_kb: leftover_size_kb(&path),
+                    path: path.to_string_lossy().to_string(),
+                    confidence: conf.into(),
+                    reason: format!("{base_label}에 이름이 일치하는 항목이 있어요"),
+                });
+            }
+        }
+    }
+
+    // Prefetch: 설치 폴더 실행 파일명 또는 프로그램명 매칭 (.pf)
+    let mut exe_stems: Vec<String> = Vec::new();
+    if !query.install_location.trim().is_empty() {
+        let install_dir = PathBuf::from(expand_env(query.install_location.trim().trim_matches('"')));
+        if let Ok(entries) = std::fs::read_dir(&install_dir) {
+            for entry in entries.filter_map(|e| e.ok()) {
+                let path = entry.path();
+                if path.extension().map(|e| e.to_string_lossy().to_lowercase() == "exe").unwrap_or(false) {
+                    if let Some(stem) = path.file_stem() {
+                        exe_stems.push(normalize(&stem.to_string_lossy()));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(root) = env_path("SystemRoot") {
+        let prefetch = root.join("Prefetch");
+        if let Ok(entries) = std::fs::read_dir(&prefetch) {
+            for entry in entries.filter_map(|e| e.ok()) {
+                let path = entry.path();
+                if !path.extension().map(|e| e.to_string_lossy().to_lowercase() == "pf").unwrap_or(false) {
+                    continue;
+                }
+                let stem = path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                let stem_norm = normalize(&stem);
+                let matched = exe_stems.iter().any(|e| !e.is_empty() && stem_norm.starts_with(e))
+                    || (!name_generic && name_norm.chars().count() >= 4 && stem_norm.contains(&name_norm));
+                if matched {
+                    push_leftover(&mut out, &mut seen, Leftover {
+                        kind: "file".into(),
+                        label: entry.file_name().to_string_lossy().to_string(),
+                        size_kb: leftover_size_kb(&path),
+                        path: path.to_string_lossy().to_string(),
+                        confidence: "medium".into(),
+                        reason: "Prefetch 실행 기록이 남아 있어요".into(),
+                    });
+                }
+            }
+        }
+    }
+
+    // Recent 바로가기 이름 매칭
+    if let Some(appdata) = env_path("APPDATA") {
+        let recent = appdata.join(r"Microsoft\Windows\Recent");
+        if let Ok(entries) = std::fs::read_dir(&recent) {
+            for entry in entries.filter_map(|e| e.ok()) {
+                let path = entry.path();
+                if !path.extension().map(|e| e.to_string_lossy().to_lowercase() == "lnk").unwrap_or(false) {
+                    continue;
+                }
+                let stem = path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                if match_confidence(&stem, &name_norm, &publisher_norm, name_generic, publisher_generic).is_some() {
+                    push_leftover(&mut out, &mut seen, Leftover {
+                        kind: "shortcut".into(),
+                        label: stem,
+                        size_kb: leftover_size_kb(&path),
+                        path: path.to_string_lossy().to_string(),
+                        confidence: "low".into(),
+                        reason: "최근 항목 바로가기가 남아 있어요".into(),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(windows)]
 fn scan_leftovers_impl(
     query: LeftoverQuery,
     monitors: Vec<MonitorRecord>,
 ) -> Result<Vec<Leftover>, String> {
-    // 폴더/바로가기/레지스트리/서비스/작업/방화벽 검사를 병렬로 돌린다.
-    let (folders, shortcuts, registry, services, tasks, firewall) =
+    // 폴더/바로가기/레지스트리/서비스/작업/방화벽/심층 검사를 병렬로 돌린다.
+    let (folders, shortcuts, registry, services, tasks, firewall, reg_deep, fs_deep, envpath) =
         std::thread::scope(|scope| {
-            let q1 = &query;
-            let q2 = &query;
-            let q3 = &query;
-            let q4 = &query;
-            let q5 = &query;
-            let q6 = &query;
-            let h1 = scope.spawn(move || scan_folders(q1));
-            let h2 = scope.spawn(move || scan_shortcuts(q2));
-            let h3 = scope.spawn(move || scan_registry(q3));
-            let h4 = scope.spawn(move || scan_services(q4));
-            let h5 = scope.spawn(move || scan_tasks(q5));
-            let h6 = scope.spawn(move || scan_firewall(q6));
+            let q = &query;
+            let h1 = scope.spawn(move || scan_folders(q));
+            let h2 = scope.spawn(move || scan_shortcuts(q));
+            let h3 = scope.spawn(move || scan_registry(q));
+            let h4 = scope.spawn(move || scan_services(q));
+            let h5 = scope.spawn(move || scan_tasks(q));
+            let h6 = scope.spawn(move || scan_firewall(q));
+            let h7 = scope.spawn(move || scan_registry_deep(q));
+            let h8 = scope.spawn(move || scan_filesystem_deep(q));
+            let h9 = scope.spawn(move || scan_env_path(q));
             (
                 h1.join().unwrap_or_default(),
                 h2.join().unwrap_or_default(),
@@ -1991,6 +2543,9 @@ fn scan_leftovers_impl(
                 h4.join().unwrap_or_default(),
                 h5.join().unwrap_or_default(),
                 h6.join().unwrap_or_default(),
+                h7.join().unwrap_or_default(),
+                h8.join().unwrap_or_default(),
+                h9.join().unwrap_or_default(),
             )
         });
 
@@ -2005,6 +2560,9 @@ fn scan_leftovers_impl(
         .chain(services)
         .chain(tasks)
         .chain(firewall)
+        .chain(reg_deep)
+        .chain(fs_deep)
+        .chain(envpath)
     {
         push_leftover(&mut out, &mut seen, item);
     }
@@ -2078,9 +2636,15 @@ fn validate_fs_delete(raw: &str) -> Result<PathBuf, String> {
     if components.len() == 1 && ROOT_DENY.contains(&components[0].as_str()) {
         return Err("시스템 폴더는 삭제할 수 없어요.".into());
     }
-    // Windows 폴더 아래는 전부 거부
+    // Windows 폴더 아래는 전부 거부 (Prefetch .pf 실행 기록만 예외)
     if components.first().map(|c| c.as_str()) == Some("windows") {
-        return Err("Windows 폴더 안의 항목은 삭제할 수 없어요.".into());
+        let is_prefetch = components.len() == 3
+            && components[1] == "prefetch"
+            && components[2].ends_with(".pf");
+        if !is_prefetch {
+            return Err("Windows 폴더 안의 항목은 삭제할 수 없어요.".into());
+        }
+        return Ok(canonical);
     }
 
     // 보호 폴더 자체이거나 그 상위 폴더이면 거부
@@ -2153,12 +2717,36 @@ fn validate_registry_delete(hive: &str, path: &str) -> Result<(), String> {
         return Err("허용되지 않은 레지스트리 경로예요.".into());
     }
     match rest[0].as_str() {
-        "classes" | "policies" | "windows" => {
+        "policies" | "windows" => {
             Err("보호된 레지스트리 키는 삭제할 수 없어요.".into())
         }
+        "classes" => {
+            // Classes 루트와 공용 루트(CLSID/Interface 등) 자체는 거부,
+            // 그 아래 특정 등록 키만 허용한다.
+            if rest.len() < 2 {
+                return Err("보호된 레지스트리 키는 삭제할 수 없어요.".into());
+            }
+            const PROTECTED_CLASSES: [&str; 5] =
+                ["clsid", "interface", "typelib", "appid", "component categories"];
+            if PROTECTED_CLASSES.contains(&rest[1].as_str()) && rest.len() < 3 {
+                return Err("보호된 레지스트리 키는 삭제할 수 없어요.".into());
+            }
+            Ok(())
+        }
         "microsoft" => {
-            // SOFTWARE\Microsoft\<특정 프로그램>만 허용, Windows 하위는 거부
-            if rest.len() >= 2 && rest[1] != "windows" {
+            if rest.len() < 2 {
+                return Err("보호된 레지스트리 키는 삭제할 수 없어요.".into());
+            }
+            if rest[1] != "windows" {
+                // SOFTWARE\Microsoft\<특정 프로그램>
+                return Ok(());
+            }
+            // Microsoft\Windows 아래는 App Paths/Uninstall 특정 키만 허용
+            let joined = rest.join("\\");
+            if (joined.contains("currentversion\\app paths\\")
+                || joined.contains("currentversion\\uninstall\\"))
+                && rest.len() >= 5
+            {
                 Ok(())
             } else {
                 Err("보호된 레지스트리 키는 삭제할 수 없어요.".into())
@@ -2166,6 +2754,28 @@ fn validate_registry_delete(hive: &str, path: &str) -> Result<(), String> {
         }
         _ => Ok(()),
     }
+}
+
+
+/// 레지스트리 "값" 삭제가 허용되는 키인지 검증한다.
+fn validate_registry_value_delete(hive: &str, key_path: &str) -> Result<(), String> {
+    if hive != "HKLM" && hive != "HKCU" {
+        return Err("허용되지 않은 레지스트리 하이브예요.".into());
+    }
+    let lower = key_path.to_lowercase();
+    const ALLOWED_SUFFIXES: [&str; 6] = [
+        r"\currentversion\shareddlls",
+        r"\explorer\shell extensions\approved",
+        r"\shell\muicache",
+        r"\shellnoroam\muicache",
+        r"\currentversion\run",
+        r"\currentversion\runonce",
+    ];
+    if ALLOWED_SUFFIXES.iter().any(|suf| lower.ends_with(suf)) {
+        return Ok(());
+    }
+    // 그 외에는 키 삭제 허용 범위 안의 키에서만 값을 지운다.
+    validate_registry_delete(hive, key_path)
 }
 
 fn sanitize_file_name(s: &str) -> String {
@@ -2298,6 +2908,102 @@ fn delete_one_item(
                 .map_err(|e| fail(format!("시작 프로그램 삭제 실패: {e}")))?;
             Ok(item.path.clone())
         }
+
+        "regvalue" => {
+            let (hive_name, rest) = item
+                .path
+                .split_once('|')
+                .ok_or_else(|| fail("잘못된 레지스트리 값 경로예요.".into()))?;
+            let (key_path, value_name) = rest
+                .split_once("::")
+                .ok_or_else(|| fail("잘못된 레지스트리 값 경로예요.".into()))?;
+            validate_registry_value_delete(hive_name, key_path).map_err(fail)?;
+            let backup_dir = backup_dir.ok_or_else(|| fail("백업 폴더를 만들지 못했어요.".into()))?;
+            let backup_file = backup_dir.join(format!(
+                "{:03}-regvalue-{}.reg",
+                index,
+                sanitize_file_name(key_path.rsplit('\\').next().unwrap_or(key_path))
+            ));
+            // 키 전체를 .reg로 백업한 뒤에만 값을 삭제한다.
+            export_registry_key(hive_name, key_path, &backup_file).map_err(fail)?;
+            let hive = if hive_name == "HKLM" {
+                RegKey::predef(HKEY_LOCAL_MACHINE)
+            } else {
+                RegKey::predef(HKEY_CURRENT_USER)
+            };
+            let key = hive
+                .open_subkey_with_flags(key_path, winreg::enums::KEY_SET_VALUE)
+                .map_err(|e| fail(format!("레지스트리 키 열기 실패: {e}")))?;
+            key.delete_value(value_name)
+                .map_err(|e| fail(format!("레지스트리 값 삭제 실패: {e}")))?;
+            Ok(item.path.clone())
+        }
+        "envpath" => {
+            // "HKLM|SYSTEM\...\Environment::Path::구간"
+            let (hive_name, rest) = item
+                .path
+                .split_once('|')
+                .ok_or_else(|| fail("잘못된 PATH 경로예요.".into()))?;
+            let mut parts = rest.splitn(3, "::");
+            let key_path = parts.next().unwrap_or_default();
+            let value_name = parts.next().unwrap_or_default();
+            let segment = parts.next().unwrap_or_default();
+            let allowed = (hive_name == "HKLM"
+                && key_path == r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")
+                || (hive_name == "HKCU" && key_path == "Environment");
+            if !allowed || value_name != "Path" || segment.is_empty() {
+                return Err(fail("허용되지 않은 PATH 경로예요.".into()));
+            }
+            let backup_dir = backup_dir.ok_or_else(|| fail("백업 폴더를 만들지 못했어요.".into()))?;
+            let backup_file = backup_dir.join(format!("{:03}-envpath-{hive_name}.reg", index));
+            // Environment 키를 .reg로 백업한 뒤에만 PATH를 고친다.
+            export_registry_key(hive_name, key_path, &backup_file).map_err(fail)?;
+            let hive = if hive_name == "HKLM" {
+                RegKey::predef(HKEY_LOCAL_MACHINE)
+            } else {
+                RegKey::predef(HKEY_CURRENT_USER)
+            };
+            let key = hive
+                .open_subkey(key_path)
+                .map_err(|e| fail(format!("환경 변수 키 열기 실패: {e}")))?;
+            let current: String = key.get_value::<String, _>("Path").unwrap_or_default();
+            let seg_norm = normalize(&expand_env(segment));
+            let kept: Vec<&str> = current
+                .split(';')
+                .filter(|seg| {
+                    let t = seg.trim();
+                    !t.is_empty() && normalize(&expand_env(t)) != seg_norm
+                })
+                .collect();
+            let new_value = kept.join(";");
+            if new_value == current {
+                return Ok(item.path.clone()); // 이미 제거됨
+            }
+            let reg_key = format!(r"{hive_name}\{key_path}");
+            let (ok, text) = run_hidden(
+                "reg.exe",
+                &[
+                    "add",
+                    &reg_key,
+                    "/v",
+                    "Path",
+                    "/t",
+                    "REG_EXPAND_SZ",
+                    "/d",
+                    &new_value,
+                    "/f",
+                ],
+            )
+            .map_err(fail)?;
+            if ok {
+                Ok(item.path.clone())
+            } else {
+                Err(fail(format!(
+                    "PATH 수정 실패(관리자 권한이 필요할 수 있어요): {}",
+                    text.trim().chars().take(200).collect::<String>()
+                )))
+            }
+        }
         "service" => {
             let name = validate_external_name(&item.path, false).map_err(fail)?;
             let backup_dir = backup_dir.ok_or_else(|| fail("백업 폴더를 만들지 못했어요.".into()))?;
@@ -2359,31 +3065,13 @@ fn delete_one_item(
     }
 }
 
+/// 항목들을 병렬로 삭제한다 (한 번에 최대 8개 스레드).
 #[cfg(windows)]
-fn delete_leftovers_impl(
-    app: AppHandle,
-    items: Vec<DeleteItem>,
+fn delete_items_parallel(
+    items: &[DeleteItem],
     use_trash: bool,
-) -> Result<DeleteResult, String> {
-    // 레지스트리 백업 폴더는 한 번만 만들어 공유한다 (충돌 방지).
-    let needs_backup = items
-        .iter()
-        .any(|i| matches!(i.kind.as_str(), "registry" | "startup" | "service"));
-    let backup_dir: Option<PathBuf> = if needs_backup {
-        let base = app
-            .path()
-            .app_data_dir()
-            .map_err(|e| format!("앱 데이터 폴더를 찾지 못했어요: {e}"))?
-            .join("backups")
-            .join(format!("backup-{}", now_secs()));
-        std::fs::create_dir_all(&base)
-            .map_err(|e| format!("백업 폴더 생성 실패: {e}"))?;
-        Some(base)
-    } else {
-        None
-    };
-
-    // 항목별 병렬 삭제 (한 번에 최대 8개 스레드).
+    backup_dir: Option<&Path>,
+) -> (Vec<String>, Vec<DeleteFailure>) {
     let mut deleted: Vec<String> = Vec::new();
     let mut failed: Vec<DeleteFailure> = Vec::new();
     let indexed: Vec<(usize, &DeleteItem)> = items.iter().enumerate().collect();
@@ -2392,8 +3080,7 @@ fn delete_leftovers_impl(
             let handles: Vec<_> = chunk
                 .iter()
                 .map(|(index, item)| {
-                    let backup_ref = backup_dir.as_deref();
-                    scope.spawn(move || delete_one_item(*index, item, use_trash, backup_ref))
+                    scope.spawn(move || delete_one_item(*index, item, use_trash, backup_dir))
                 })
                 .collect();
             handles
@@ -2415,10 +3102,205 @@ fn delete_leftovers_impl(
             }
         }
     }
+    (deleted, failed)
+}
+
+/// 관리자 권한 헬퍼에 넘기는 삭제 요청.
+#[derive(Serialize, Deserialize)]
+struct ElevatedRequest {
+    items: Vec<DeleteItem>,
+    use_trash: bool,
+    backup_dir: Option<String>,
+}
+
+/// 자기 자신을 관리자 권한으로 재실행해 실패 항목만 다시 삭제한다.
+/// UAC 승인이 필요하고, 거부하면 Err를 반환한다. 헬퍼 모드에서는 재귀하지 않는다.
+#[cfg(windows)]
+fn run_elevated_delete(
+    app_data: &Path,
+    items: Vec<DeleteItem>,
+    use_trash: bool,
+    backup_dir: Option<&Path>,
+) -> Result<DeleteResult, String> {
+    let stamp = now_secs();
+    let request_file = app_data.join(format!("elevated-request-{stamp}.json"));
+    let result_file = app_data.join(format!("elevated-result-{stamp}.json"));
+    let elevated_backup = backup_dir.map(|d| d.join("elevated"));
+    if let Some(dir) = &elevated_backup {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("관리자 백업 폴더 생성 실패: {e}"))?;
+    }
+    let request = ElevatedRequest {
+        items,
+        use_trash,
+        backup_dir: elevated_backup
+            .as_ref()
+            .map(|d| d.to_string_lossy().to_string()),
+    };
+    let text = serde_json::to_string(&request)
+        .map_err(|e| format!("관리자 삭제 요청 저장 실패: {e}"))?;
+    std::fs::write(&request_file, text)
+        .map_err(|e| format!("관리자 삭제 요청 저장 실패: {e}"))?;
+
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("실행 파일 경로를 찾지 못했어요: {e}"))?;
+    let quote = |path: &Path| path.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "try {{ $p = Start-Process -FilePath '{}' -ArgumentList '--elevated-delete','{}','{}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode }} catch {{ exit 1223 }}",
+        quote(&exe),
+        quote(&request_file),
+        quote(&result_file)
+    );
+    let run = run_hidden(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-Command", &script],
+    );
+    let result = match run {
+        Ok((true, _)) => {
+            let text = std::fs::read_to_string(&result_file)
+                .map_err(|e| format!("관리자 삭제 결과를 읽지 못했어요: {e}"))?;
+            serde_json::from_str::<DeleteResult>(&text)
+                .map_err(|e| format!("관리자 삭제 결과 해석 실패: {e}"))
+        }
+        Ok((false, _)) => Err("관리자 권한 승인이 거부됐거나 실행에 실패했어요.".into()),
+        Err(e) => Err(e),
+    };
+    let _ = std::fs::remove_file(&request_file);
+    let _ = std::fs::remove_file(&result_file);
+    result
+}
+
+/// --elevated-delete <요청json> <결과json> 헬퍼 모드.
+/// Tauri 없이 삭제만 수행하고 종료 코드를 반환한다. 일반 모드면 None.
+#[cfg(windows)]
+fn elevated_delete_main() -> Option<i32> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 4 || args[1] != "--elevated-delete" {
+        return None;
+    }
+    let request_file = PathBuf::from(&args[2]);
+    let result_file = PathBuf::from(&args[3]);
+    let code = (|| -> Result<(), String> {
+        let text = std::fs::read_to_string(&request_file)
+            .map_err(|e| format!("요청 읽기 실패: {e}"))?;
+        let request: ElevatedRequest =
+            serde_json::from_str(&text).map_err(|e| format!("요청 해석 실패: {e}"))?;
+        let backup_dir = request.backup_dir.as_ref().map(PathBuf::from);
+        if let Some(dir) = &backup_dir {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // 헬퍼 모드에서는 관리자 재시도를 하지 않는다 (무한 재귀 방지).
+        let (deleted, failed) =
+            delete_items_parallel(&request.items, request.use_trash, backup_dir.as_deref());
+        let result = DeleteResult {
+            deleted,
+            failed,
+            backup_dir: request.backup_dir.clone(),
+        };
+        let out = serde_json::to_string(&result)
+            .map_err(|e| format!("결과 저장 실패: {e}"))?;
+        std::fs::write(&result_file, out).map_err(|e| format!("결과 저장 실패: {e}"))?;
+        Ok(())
+    })();
+    Some(if code.is_ok() { 0 } else { 1 })
+}
+
+#[cfg(not(windows))]
+fn elevated_delete_main() -> Option<i32> {
+    None
+}
+
+#[cfg(windows)]
+fn delete_leftovers_impl(
+    app: AppHandle,
+    items: Vec<DeleteItem>,
+    use_trash: bool,
+) -> Result<DeleteResult, String> {
+    let app_data = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("앱 데이터 폴더를 찾지 못했어요: {e}"))?;
+    // 레지스트리 백업 폴더는 한 번만 만들어 공유한다 (충돌 방지).
+    let needs_backup = items.iter().any(|i| {
+        matches!(
+            i.kind.as_str(),
+            "registry" | "regvalue" | "startup" | "service" | "envpath"
+        )
+    });
+    let backup_dir: Option<PathBuf> = if needs_backup {
+        let base = app_data
+            .join("backups")
+            .join(format!("backup-{}", now_secs()));
+        std::fs::create_dir_all(&base)
+            .map_err(|e| format!("백업 폴더 생성 실패: {e}"))?;
+        Some(base)
+    } else {
+        None
+    };
+
+    let (mut deleted, failed) =
+        delete_items_parallel(&items, use_trash, backup_dir.as_deref());
+
+    // 실패 항목 중 검증 거부/이미 없음이 아닌 것은 관리자 권한으로 한 번 더 시도한다.
+    let mut final_failed: Vec<DeleteFailure> = Vec::new();
+    if !failed.is_empty() {
+        let failed_paths: HashSet<String> =
+            failed.iter().map(|f| f.path.to_lowercase()).collect();
+        let retry_items: Vec<DeleteItem> = items
+            .iter()
+            .filter(|i| failed_paths.contains(&i.path.to_lowercase()))
+            .filter(|i| {
+                let err = failed
+                    .iter()
+                    .find(|f| f.path.to_lowercase() == i.path.to_lowercase())
+                    .map(|f| f.error.as_str())
+                    .unwrap_or_default();
+                !err.contains("이미 없거나")
+                    && !err.contains("보호된")
+                    && !err.contains("허용되지 않은")
+                    && !err.contains("알 수 없는")
+                    && !err.contains("잘못된")
+            })
+            .cloned()
+            .collect();
+        if retry_items.is_empty() {
+            final_failed = failed;
+        } else {
+            // 재시도 대상이 아닌 실패는 그대로 둔다.
+            let retry_paths: HashSet<String> =
+                retry_items.iter().map(|i| i.path.to_lowercase()).collect();
+            for f in &failed {
+                if !retry_paths.contains(&f.path.to_lowercase()) {
+                    final_failed.push(f.clone());
+                }
+            }
+            match run_elevated_delete(
+                &app_data,
+                retry_items,
+                use_trash,
+                backup_dir.as_deref(),
+            ) {
+                Ok(result) => {
+                    deleted.extend(result.deleted);
+                    final_failed.extend(result.failed);
+                }
+                Err(e) => {
+                    for f in failed {
+                        if retry_paths.contains(&f.path.to_lowercase()) {
+                            final_failed.push(DeleteFailure {
+                                path: f.path,
+                                error: format!("{} (관리자 재시도 실패: {e})", f.error),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     Ok(DeleteResult {
         deleted,
-        failed,
+        failed: final_failed,
         backup_dir: backup_dir.map(|p| p.to_string_lossy().to_string()),
     })
 }
@@ -4186,6 +5068,10 @@ async fn upgrade_winget_package(id: String) -> Result<String, String> {
 // ---------------------------------------------------------------------------
 
 fn main() {
+    // 관리자 권한 헬퍼 모드: Tauri 없이 삭제만 수행하고 종료한다.
+    if let Some(code) = elevated_delete_main() {
+        std::process::exit(code);
+    }
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             app_version,
