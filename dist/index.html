@@ -7,7 +7,7 @@
 <style>
   /* 기본 테마 — 뉴모피즘 */
   :root{
-    --bg:#f0f0f0; --surface:#f0f0f0; --surface2:#ececec; --text:#3c414b; --muted:#a5aab4;
+    --bg:#f0f0f0; --surface:#f0f0f0; --surface2:#ececec; --text:#3c414b; --muted:#6b7280;
     --border:transparent; --accent:#32be78; --accent-hover:#2aa869; --accent-soft:#e9f0ee;
     --ok:#12996a; --warn:#d98a00; --bad:#e05252;
     --shadow:8px 8px 18px #d4d4d4,-8px -8px 18px #ffffff;
@@ -82,7 +82,7 @@
   .tag{display:inline-block;font-size:11px;font-weight:700;border-radius:999px;padding:2px 8px;
     background:var(--surface2);border:1px solid var(--border);color:var(--muted);margin-left:6px;vertical-align:2px}
   .status{font-size:13px;font-weight:700;text-align:center;white-space:nowrap}
-  .status.waiting{color:var(--muted)} .status.running{color:var(--accent)}
+  .status.waiting{color:var(--muted)} .status.running{color:var(--accent)} .status.partial{color:var(--warn)}
   .status.done{color:var(--ok)} .status.failed{color:var(--bad)} .status.cancelled{color:var(--muted)} .status.scheduled{color:var(--accent)}
   .status-msg{font-size:11px;color:var(--bad);margin-top:2px;max-width:220px;margin-left:auto;line-height:1.35}
 
@@ -103,7 +103,6 @@
     box-shadow:0 -8px 28px rgba(30,45,70,.08);z-index:20}
   .batch-bar.show{display:flex}
   .batch-info{font-weight:800}
-  .batch-warn{color:var(--bad);font-weight:700;font-size:13.5px}
   .batch-bar .spacer{flex:1}
 
   .progress-wrap{display:none;background:var(--surface);border:1px solid var(--border);
@@ -260,6 +259,31 @@
   .progress-fill{background:linear-gradient(90deg,#3cdca0,#32be78)}
   .modal-list{background:#f0f0f0;border:0;box-shadow:var(--neu-in)}
   .delete-screen{background:#f0f0f0}
+  button:focus-visible,input:focus-visible,select:focus-visible{
+    outline:2px solid var(--accent);outline-offset:2px}
+  /* 작은 창 */
+  @media (max-width:980px){
+    aside{width:184px;flex-basis:184px;padding:20px 12px}
+    .view{padding:24px 20px 110px}
+    .batch-bar{left:184px;padding:14px 20px}
+    .row{grid-template-columns:38px 46px minmax(0,1fr) 92px 132px;padding:14px 14px}
+    .row>*:nth-child(4),.row>*:nth-child(5){display:none}
+    .toolbar .search{min-width:160px}
+  }
+  @media (max-width:720px){
+    body{flex-direction:column}
+    aside{width:auto;flex:none;margin:12px 12px 0;padding:14px;flex-direction:row;flex-wrap:wrap;align-items:center}
+    .logo{padding:0 8px 0 0}
+    .nav-btn{width:auto;flex:1;margin-bottom:0;padding:10px 8px}
+    .update-banner{flex-basis:100%}
+    .view{padding:20px 14px 120px}
+    .batch-bar{left:0;padding:12px 14px;flex-wrap:wrap}
+    .row{grid-template-columns:38px 46px minmax(0,1fr) 118px;gap:8px}
+    .row>*:nth-child(6){display:none}
+    .delete-screen{padding:20px 14px}
+    .modal{padding:20px}
+    .setting-row{flex-wrap:wrap}
+  }
 </style>
 </head>
 <body>
@@ -298,7 +322,7 @@
         <span style="flex:1"></span>
         <button class="btn small" id="cancelBatchBtn" data-i18n="cancel">취소</button>
       </div>
-      <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+      <div class="progress-track" id="progressTrack" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="progress-fill" id="progressFill"></div></div>
       <div class="progress-note" id="progressNote"></div>
     </div>
 
@@ -315,7 +339,7 @@
         <option value="date" data-i18n="sortDate">최근 설치순</option>
       </select>
       <label class="check-label"><input type="checkbox" id="showSystemCheck"><span data-i18n="showSystem">시스템 항목 표시</span></label>
-      <span class="check-label"><span data-i18n="installWatch">설치 모니터링</span><label class="switch"><input type="checkbox" id="installWatchCheck"><span class="track"></span><span class="thumb"></span></label></span>
+      <span class="check-label"><span data-i18n="installWatch">설치 모니터링</span><label class="switch"><input type="checkbox" id="installWatchCheck" data-i18n-aria="installWatch"><span class="track"></span><span class="thumb"></span></label></span>
       <button class="btn" id="refreshBtn" data-i18n="refresh">새로고침</button>
     </div>
     <p class="summary-line" id="programSummary"></p>
@@ -395,28 +419,28 @@
           <div class="setting-name" data-i18n="setRestore">삭제 전 복원 지점 만들기</div>
           <div class="setting-desc" data-i18n="setRestoreDesc">기본으로 켜져 있어요. 만들기에 실패해도 삭제는 바로 진행돼요.</div>
         </div>
-        <label class="switch"><input type="checkbox" id="restoreCheck"><span class="track"></span><span class="thumb"></span></label>
+        <label class="switch"><input type="checkbox" id="restoreCheck" data-i18n-aria="setRestore"><span class="track"></span><span class="thumb"></span></label>
       </div>
       <div class="setting-row">
         <div class="setting-text">
           <div class="setting-name" data-i18n="setTrash">잔여 파일은 휴지통으로 보내기</div>
           <div class="setting-desc" data-i18n="setTrashDesc">끄면 잔여 파일과 폴더를 완전히 삭제해요.</div>
         </div>
-        <label class="switch"><input type="checkbox" id="trashCheck"><span class="track"></span><span class="thumb"></span></label>
+        <label class="switch"><input type="checkbox" id="trashCheck" data-i18n-aria="setTrash"><span class="track"></span><span class="thumb"></span></label>
       </div>
       <div class="setting-row">
         <div class="setting-text">
           <div class="setting-name" data-i18n="setRegBackup">레지스트리 백업 남기기</div>
           <div class="setting-desc" data-i18n="setRegBackupDesc">삭제 전에 .reg 백업 파일을 남겨요. 끄면 백업 없이 삭제해요.</div>
         </div>
-        <label class="switch"><input type="checkbox" id="regBackupCheck"><span class="track"></span><span class="thumb"></span></label>
+        <label class="switch"><input type="checkbox" id="regBackupCheck" data-i18n-aria="setRegBackup"><span class="track"></span><span class="thumb"></span></label>
       </div>
       <div class="setting-row">
         <div class="setting-text">
           <div class="setting-name" data-i18n="setQuiet">조용한 삭제 시도</div>
           <div class="setting-desc" data-i18n="setQuietDesc">창 없이 삭제할 수 있는 프로그램은 조용히 삭제해서 빠르게 진행해요.</div>
         </div>
-        <label class="switch"><input type="checkbox" id="quietCheck"><span class="track"></span><span class="thumb"></span></label>
+        <label class="switch"><input type="checkbox" id="quietCheck" data-i18n-aria="setQuiet"><span class="track"></span><span class="thumb"></span></label>
       </div>
       <div class="setting-row">
         <div class="setting-text">
@@ -471,14 +495,13 @@
 
 <div class="batch-bar" id="batchBar">
   <span class="batch-info" id="batchInfo"></span>
-  <span class="batch-warn" id="batchWarn"></span>
   <span class="spacer"></span>
   <label class="check-label"><input type="checkbox" id="batchRestoreCheck"><span data-i18n="restorePoint">복원 지점</span></label>
   <button class="btn danger" id="deleteSelectedBtn" data-i18n="deleteSelected">선택 삭제</button>
 </div>
 
 <div class="modal-back" id="modalBack">
-  <div class="modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
     <h2 id="modalTitle"></h2>
     <div class="modal-body" id="modalBody"></div>
     <div class="modal-actions">
@@ -517,7 +540,7 @@ const I18N = {
     setQuiet:"조용한 삭제 시도",
     setQuietDesc:"창 없이 삭제할 수 있는 프로그램은 조용히 삭제해서 빠르게 진행해요.",
     setTheme:"테마", themeDefault:"기본",
-    setLanguage:"언어", setUpdate:"업데이트 확인", checkUpdate:"확인하기", download:"다운로드",
+    setLanguage:"언어", setUpdate:"업데이트 확인", checkUpdate:"확인하기",
     restorePoint:"복원 지점", deleteSelected:"선택 삭제",
     loading:"불러오는 중이에요…", loadError:"프로그램 목록을 불러오지 못했어요.",
     notTauri:"이 화면은 도화가 CLEANER 프로그램 안에서 실행해야 해요.",
@@ -528,14 +551,12 @@ const I18N = {
     deleting:"삭제 중", confirmDeleteTitle:"프로그램 삭제",
     confirmDeleteBody:"아래 {n}개 프로그램을 삭제할까요? 각 프로그램의 원래 제거 프로그램이 실행되고, 삭제 후 관련된 잔여 항목(폴더·바로가기·레지스트리 등)도 전부 함께 삭제돼요.",
     autoLeftoverScanning:"잔여 항목을 검사하고 삭제하는 중이에요…", leftoverRescanning:"남은 잔여 항목이 있는지 다시 검사하는 중이에요…",
-    autoLeftoverDone:"잔여 항목 {ok}개를 함께 삭제했어요{failNote}{remainNote}.",
+    autoLeftoverDone:"잔여 항목 {ok}개를 함께 삭제했어요{failNote}.",
     autoLeftoverFailNote:", {fail}개는 삭제하지 못했어요", autoLeftoverScheduledNote:", {n}개는 재부팅 후 삭제 예약했어요",
-    autoLeftoverRemainNote:" 주의 항목 {remain}개는 자동 삭제하지 않았어요",
     confirmDeleteBtn:"{n}개 삭제", restoreCreating:"복원 지점을 만드는 중이에요…",
     restoreFailedProceed:"복원 지점을 만들지 못했지만 바로 삭제를 진행해요.",
     batchDone:"삭제가 끝났어요. 성공 {ok}개, 실패 {fail}개{reboot}",
     rebootNote:", 재부팅이 필요한 항목이 있어요", refreshListBtn:"목록 새로고침",
-    trashNote:"파일과 폴더는 휴지통으로 보내요.", permanentNote:"파일과 폴더는 완전히 삭제돼요.",
     openBackup:"백업 폴더 열기", historyEmpty:"아직 기록이 없어요.",
     actInstall:"프로그램 설치", actUninstall:"프로그램 삭제", actLeftovers:"잔여 항목 정리", actRestore:"복원 지점",
     confirmClearHistory:"기록을 모두 지울까요?", clearBtn:"지우기",
@@ -590,7 +611,7 @@ const I18N = {
     actShred:"파일 파쇄",
     actMonitor:"설치 모니터링",
     kindFolder:"폴더", kindFile:"파일", kindShortcut:"바로가기", kindRegistry:"레지스트리", kindRegvalue:"레지스트리 값", kindStartup:"시작 프로그램", kindService:"서비스", kindTask:"예약 작업", kindFirewall:"방화벽", kindEnvpath:"PATH", kindDriver:"드라이버",
-    unknownPublisher:"게시자 없음", sizeUnknown:"-",
+    unknownPublisher:"게시자 없음", sizeUnknown:"-", selectAll:"전체 선택", resultOk:"성공", resultPartial:"일부 실패", resultFail:"실패", leftoverScanFailed:"{n}개 프로그램의 잔여 항목 검사를 하지 못했어요.", detailExitCode:"종료 코드 {code}", detailLeftover:"프로그램 삭제와 함께 자동 정리: 성공 {ok}개, 실패 {fail}개{rescan}{scheduled}", detailRescan:", 재검사 {n}회 추가 삭제", detailScheduled:", 재부팅 후 삭제 예약 {n}개", detailCounts:"성공 {ok}개, 실패 {fail}개", historyLoadError:"기록을 불러오지 못했어요.", installWatchRestoreFailed:"설치 모니터링을 다시 켜지 못해서 꺼진 상태로 바꿨어요.",
   },
   en: {
     navPrograms:"Uninstall", navHistory:"History", navSettings:"Settings",
@@ -608,7 +629,7 @@ const I18N = {
     setQuiet:"Try quiet uninstall",
     setQuietDesc:"Programs that support it are removed without windows, which is faster.",
     setTheme:"Theme", themeDefault:"Default",
-    setLanguage:"Language", setUpdate:"Check for updates", checkUpdate:"Check", download:"Download",
+    setLanguage:"Language", setUpdate:"Check for updates", checkUpdate:"Check",
     restorePoint:"Restore point", deleteSelected:"Delete selected",
     loading:"Loading…", loadError:"Could not load the program list.",
     notTauri:"Please run this screen inside the Dohwa CLEANER app.",
@@ -619,14 +640,12 @@ const I18N = {
     deleting:"Deleting", confirmDeleteTitle:"Uninstall programs",
     confirmDeleteBody:"Delete these {n} programs? Each program's own uninstaller will run, and all related leftovers (folders, shortcuts, registry, etc.) will be deleted together.",
     autoLeftoverScanning:"Scanning and deleting leftovers…", leftoverRescanning:"Re-scanning for any remaining leftovers…",
-    autoLeftoverDone:"Deleted {ok} leftovers together{failNote}{remainNote}.",
+    autoLeftoverDone:"Deleted {ok} leftovers together{failNote}.",
     autoLeftoverFailNote:", {fail} could not be deleted", autoLeftoverScheduledNote:", {n} scheduled for deletion after reboot",
-    autoLeftoverRemainNote:" {remain} caution item(s) were not deleted automatically",
     confirmDeleteBtn:"Delete {n}", restoreCreating:"Creating a restore point…",
     restoreFailedProceed:"Could not create a restore point; proceeding with deletion right away.",
     batchDone:"Finished. {ok} succeeded, {fail} failed{reboot}",
     rebootNote:", some items need a reboot", refreshListBtn:"Refresh list",
-    trashNote:"Files and folders go to the Recycle Bin.", permanentNote:"Files and folders are deleted permanently.",
     openBackup:"Open backup folder", historyEmpty:"No history yet.",
     actInstall:"Installed", actUninstall:"Uninstall", actLeftovers:"Leftover cleanup", actRestore:"Restore point",
     confirmClearHistory:"Clear all history?", clearBtn:"Clear",
@@ -681,7 +700,7 @@ const I18N = {
     actShred:"File shredding",
     actMonitor:"Install monitoring",
     kindFolder:"Folder", kindFile:"File", kindShortcut:"Shortcut", kindRegistry:"Registry", kindRegvalue:"Registry value", kindStartup:"Startup", kindService:"Service", kindTask:"Task", kindFirewall:"Firewall", kindEnvpath:"PATH", kindDriver:"Driver",
-    unknownPublisher:"Unknown publisher", sizeUnknown:"-",
+    unknownPublisher:"Unknown publisher", sizeUnknown:"-", selectAll:"Select all", resultOk:"Succeeded", resultPartial:"Partially failed", resultFail:"Failed", leftoverScanFailed:"Could not scan leftovers for {n} program(s).", detailExitCode:"exit code {code}", detailLeftover:"Cleaned up with uninstall: {ok} succeeded, {fail} failed{rescan}{scheduled}", detailRescan:", {n} extra re-scan round(s)", detailScheduled:", {n} scheduled for deletion after reboot", detailCounts:"{ok} succeeded, {fail} failed", historyLoadError:"Could not load history.", installWatchRestoreFailed:"Could not turn install monitoring back on, so it was switched off.",
   },
   zh: {
     navPrograms:"卸载程序", navHistory:"记录", navSettings:"设置",
@@ -698,7 +717,7 @@ const I18N = {
     setQuiet:"尝试静默卸载",
     setQuietDesc:"支持的程序将不显示窗口直接删除，速度更快。",
     setTheme:"主题", themeDefault:"默认",
-    setLanguage:"语言", setUpdate:"检查更新", checkUpdate:"检查", download:"下载",
+    setLanguage:"语言", setUpdate:"检查更新", checkUpdate:"检查",
     restorePoint:"还原点", deleteSelected:"删除所选",
     loading:"正在加载…", loadError:"无法加载程序列表。",
     notTauri:"请在 Dohwa CLEANER 程序内运行此界面。",
@@ -709,14 +728,12 @@ const I18N = {
     deleting:"删除中", confirmDeleteTitle:"卸载程序",
     confirmDeleteBody:"要删除以下 {n} 个程序吗？将运行每个程序自带的卸载程序，删除后相关的残留项目（文件夹、快捷方式、注册表等）也会全部一起删除。",
     autoLeftoverScanning:"正在检查并删除残留项目…", leftoverRescanning:"正在重新检查是否还有残留项目…",
-    autoLeftoverDone:"已一起删除 {ok} 个残留项目{failNote}{remainNote}。",
+    autoLeftoverDone:"已一起删除 {ok} 个残留项目{failNote}。",
     autoLeftoverFailNote:"，{fail} 个未能删除", autoLeftoverScheduledNote:"，{n} 个已预约重启后删除",
-    autoLeftoverRemainNote:" {remain} 个谨慎项目未自动删除",
     confirmDeleteBtn:"删除 {n} 个", restoreCreating:"正在创建还原点…",
     restoreFailedProceed:"无法创建还原点，将立即进行删除。",
     batchDone:"删除完成。成功 {ok} 个，失败 {fail} 个{reboot}",
     rebootNote:"，有项目需要重启", refreshListBtn:"刷新列表",
-    trashNote:"文件和文件夹将放入回收站。", permanentNote:"文件和文件夹将被永久删除。",
     openBackup:"打开备份文件夹", historyEmpty:"暂无记录。",
     actInstall:"程序安装", actUninstall:"卸载程序", actLeftovers:"残留清理", actRestore:"还原点",
     confirmClearHistory:"要清除全部记录吗？", clearBtn:"清除",
@@ -771,7 +788,7 @@ const I18N = {
     actShred:"文件粉碎",
     actMonitor:"安装监控",
     kindFolder:"文件夹", kindFile:"文件", kindShortcut:"快捷方式", kindRegistry:"注册表", kindRegvalue:"注册表值", kindStartup:"启动项", kindService:"服务", kindTask:"计划任务", kindFirewall:"防火墙", kindEnvpath:"PATH", kindDriver:"驱动程序",
-    unknownPublisher:"无发布者", sizeUnknown:"-",
+    unknownPublisher:"无发布者", sizeUnknown:"-", selectAll:"全选", resultOk:"成功", resultPartial:"部分失败", resultFail:"失败", leftoverScanFailed:"未能检查 {n} 个程序的残留项目。", detailExitCode:"退出代码 {code}", detailLeftover:"随卸载一起自动清理：成功 {ok} 个，失败 {fail} 个{rescan}{scheduled}", detailRescan:"，重新检查追加删除 {n} 次", detailScheduled:"，{n} 个已预约重启后删除", detailCounts:"成功 {ok} 个，失败 {fail} 个", historyLoadError:"无法加载记录。", installWatchRestoreFailed:"无法重新开启安装监控，已改为关闭状态。",
   },
   ja: {
     navPrograms:"プログラム削除", navHistory:"記録", navSettings:"設定",
@@ -788,7 +805,7 @@ const I18N = {
     setQuiet:"静かな削除を試す",
     setQuietDesc:"対応プログラムはウィンドウなしで削除され、速く進みます。",
     setTheme:"テーマ", themeDefault:"デフォルト",
-    setLanguage:"言語", setUpdate:"アップデート確認", checkUpdate:"確認する", download:"ダウンロード",
+    setLanguage:"言語", setUpdate:"アップデート確認", checkUpdate:"確認する",
     restorePoint:"復元ポイント", deleteSelected:"選択を削除",
     loading:"読み込み中…", loadError:"プログラム一覧を読み込めませんでした。",
     notTauri:"この画面は Dohwa CLEANER プログラム内で実行してください。",
@@ -799,14 +816,12 @@ const I18N = {
     deleting:"削除中", confirmDeleteTitle:"プログラム削除",
     confirmDeleteBody:"以下の {n} 個のプログラムを削除しますか？各プログラムの削除プログラムが実行され、削除後に関連する残留項目（フォルダー、ショートカット、レジストリなど）もすべて一緒に削除されます。",
     autoLeftoverScanning:"残留項目を検査して削除しています…", leftoverRescanning:"残りの残留項目がないか再検査しています…",
-    autoLeftoverDone:"残留項目 {ok} 個を一緒に削除しました{failNote}{remainNote}。",
+    autoLeftoverDone:"残留項目 {ok} 個を一緒に削除しました{failNote}。",
     autoLeftoverFailNote:"、{fail} 個は削除できませんでした", autoLeftoverScheduledNote:"、{n} 個は再起動後に削除予定です",
-    autoLeftoverRemainNote:" 注意項目 {remain} 個は自動削除しませんでした",
     confirmDeleteBtn:"{n} 個を削除", restoreCreating:"復元ポイントを作成しています…",
     restoreFailedProceed:"復元ポイントを作成できませんでしたが、すぐ削除を進めます。",
     batchDone:"削除が終わりました。成功 {ok} 個、失敗 {fail} 個{reboot}",
     rebootNote:"、再起動が必要な項目があります", refreshListBtn:"一覧を更新",
-    trashNote:"ファイルとフォルダーはゴミ箱へ送ります。", permanentNote:"ファイルとフォルダーは完全に削除されます。",
     openBackup:"バックアップフォルダーを開く", historyEmpty:"まだ記録がありません。",
     actInstall:"プログラムインストール", actUninstall:"プログラム削除", actLeftovers:"残留項目整理", actRestore:"復元ポイント",
     confirmClearHistory:"記録をすべて消しますか？", clearBtn:"消去",
@@ -861,7 +876,7 @@ const I18N = {
     actShred:"ファイル破砕",
     actMonitor:"インストール監視",
     kindFolder:"フォルダー", kindFile:"ファイル", kindShortcut:"ショートカット", kindRegistry:"レジストリ", kindRegvalue:"レジストリ値", kindStartup:"スタートアップ", kindService:"サービス", kindTask:"タスク", kindFirewall:"ファイアウォール", kindEnvpath:"PATH", kindDriver:"ドライバー",
-    unknownPublisher:"発行者なし", sizeUnknown:"-",
+    unknownPublisher:"発行者なし", sizeUnknown:"-", selectAll:"すべて選択", resultOk:"成功", resultPartial:"一部失敗", resultFail:"失敗", leftoverScanFailed:"{n} 個のプログラムの残留項目を検査できませんでした。", detailExitCode:"終了コード {code}", detailLeftover:"プログラム削除と一緒に自動整理: 成功 {ok} 個、失敗 {fail} 個{rescan}{scheduled}", detailRescan:"、再検査 {n} 回追加削除", detailScheduled:"、再起動後に削除予定 {n} 個", detailCounts:"成功 {ok} 個、失敗 {fail} 個", historyLoadError:"記録を読み込めませんでした。", installWatchRestoreFailed:"インストール監視を再びオンにできなかったため、オフに変更しました。",
   },
 };
 
@@ -879,9 +894,14 @@ const defaultSettings = {
 };
 let settings = { ...defaultSettings };
 try {
-  const saved = JSON.parse(localStorage.getItem("dohwa-cleaner-settings") || "{}");
-  for (const key of Object.keys(defaultSettings)) {
-    if (key in saved) settings[key] = saved[key];
+  const savedRaw = JSON.parse(localStorage.getItem("dohwa-cleaner-settings") || "{}");
+  const saved = (savedRaw && typeof savedRaw === "object" && !Array.isArray(savedRaw)) ? savedRaw : {};
+  for (const key of ["restorePoint", "useTrash", "registryBackup", "quietAttempt", "installWatch"]) {
+    if (typeof saved[key] === "boolean") settings[key] = saved[key];
+  }
+  if (["ko", "en", "zh", "ja"].includes(saved.language)) settings.language = saved.language;
+  if (typeof saved.trashDefaultMigrated === "boolean") {
+    settings.trashDefaultMigrated = saved.trashDefaultMigrated;
   }
   // 기존 사용자도 한 번은 즉시 삭제로 전환 (이후 설정 변경은 존중)
   if (!saved.trashDefaultMigrated) {
@@ -902,6 +922,20 @@ const state = {
   updateVersion: null,
   updating: false,
   toolsLoaded: false,
+  renderedList: [],
+  loadGen: 0,
+  historyGen: 0,
+  updateCheckGen: 0,
+  updateStatusKey: null,
+  updateStatusParams: null,
+  progressTitleKey: "deleting",
+  deletePrograms: [],
+  lastLeftovers: null,
+  deleteSubRender: null,
+  banners: {},
+  toolBusy: new Set(),
+  toolGen: {},
+  toolErrors: new Map(),
 };
 
 const $ = (id) => document.getElementById(id);
@@ -924,6 +958,7 @@ function applyI18n() {
   document.documentElement.lang = settings.language;
   document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
   document.querySelectorAll("[data-i18n-ph]").forEach((el) => { el.placeholder = t(el.dataset.i18nPh); });
+  document.querySelectorAll("[data-i18n-aria]").forEach((el) => { el.setAttribute("aria-label", t(el.dataset.i18nAria)); });
 }
 function formatSize(kb) {
   if (kb == null) return t("sizeUnknown");
@@ -932,11 +967,32 @@ function formatSize(kb) {
   return (kb / 1024 / 1024).toFixed(2) + " GB";
 }
 function showBanner(id, kind, html) {
+  delete state.banners[id];
   const el = $(id);
   el.className = "banner show " + kind;
   el.innerHTML = html;
 }
-function hideBanner(id) { $(id).className = "banner"; }
+function hideBanner(id) { $(id).className = "banner"; delete state.banners[id]; }
+// 언어 변경 시 배너 문구를 다시 만들 수 있게 렌더 함수를 보관한다.
+function showBannerR(id, kind, render) {
+  showBanner(id, kind, render());
+  state.banners[id] = { kind, render };
+}
+// 삭제/모달 진행 중에는 새로고침·삭제·업데이트 버튼을 잠근다.
+function updateActionLocks() {
+  const busy = !!state.batch;
+  const modalOpen = modalActive || modalQueue.length > 0;
+  $("refreshBtn").disabled = busy;
+  document.querySelectorAll(".force-btn").forEach(
+    (b) => { b.disabled = busy || modalOpen || state.updating; });
+  const delBtn = $("deleteSelectedBtn");
+  if (delBtn) delBtn.disabled =
+    state.selected.size === 0 || busy || modalOpen || state.updating;
+  for (const id of ["updateNowBtn", "downloadUpdateBtn"]) {
+    const b = $(id);
+    if (b && !state.updating) b.disabled = busy;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // 프로그램 목록 (검색/정렬/필터는 메모리에서 즉시 처리)
@@ -958,7 +1014,9 @@ function filteredPrograms() {
     return true;
   });
   if (sort === "size") list.sort((a, b) => (b.size_kb || 0) - (a.size_kb || 0));
-  else if (sort === "date") list.sort((a, b) => String(b.install_date).localeCompare(String(a.install_date)));
+  else if (sort === "date") list.sort((a, b) =>
+    ((Date.parse(b.install_date) || 0) - (Date.parse(a.install_date) || 0)) ||
+    a.name.localeCompare(b.name));
   else list.sort((a, b) => a.name.localeCompare(b.name));
   return list;
 }
@@ -971,7 +1029,7 @@ function avatarColor(name) {
 }
 // 실제 아이콘이 있으면 이미지로, 없거나 깨지면 첫 글자 타일로 보여준다.
 function avatarHtml(p) {
-  const letter = esc((p.name || "?").trim().charAt(0).toUpperCase());
+  const letter = esc((Array.from((p.name || "?").trim())[0] || "?").toUpperCase());
   const img = p.icon ? `<img src="${esc(p.icon)}" alt="" onerror="this.remove()">` : "";
   return `<span class="avatar" style="background:${avatarColor(p.name)}">${letter}${img}</span>`;
 }
@@ -989,11 +1047,13 @@ function statusHtml(p) {
 function renderPrograms() {
   const list = filteredPrograms();
   const card = $("programCard");
-  const selectable = list.filter((p) => p.uninstallable);
+  state.renderedList = list;
+  const selectable = list.filter((p) => p.uninstallable && !p.system);
   const allSelected = selectable.length > 0 &&
     selectable.every((p) => state.selected.has(p.id));
+  const someSelected = selectable.some((p) => state.selected.has(p.id));
   let html = `<div class="row row-head">
-      <span><input type="checkbox" id="selectAllCheck" ${allSelected ? "checked" : ""}></span>
+      <span><input type="checkbox" id="selectAllCheck" aria-label="${esc(t("selectAll"))}" ${allSelected ? "checked" : ""} ${state.batch ? "disabled" : ""}></span>
       <span></span><span>${t("colName")}</span><span>${t("colVersion")}</span>
       <span>${t("colDate")}</span><span>${t("colSize")}</span>
       <span style="text-align:right">${t("colStatus")}</span></div>`;
@@ -1004,7 +1064,8 @@ function renderPrograms() {
     const checked = state.selected.has(p.id);
     html += `<div class="row ${checked ? "selected" : ""}" data-id="${esc(p.id)}">
       <span><input type="checkbox" class="prog-check" data-id="${esc(p.id)}"
-        ${checked ? "checked" : ""} ${p.uninstallable ? "" : "disabled"}></span>
+        aria-label="${esc(p.name)}"
+        ${checked ? "checked" : ""} ${p.uninstallable && !p.system && !state.batch ? "" : "disabled"}></span>
       ${avatarHtml(p)}
       <span style="min-width:0">
         <div class="prog-name">${esc(p.name)}${p.system ? `<span class="tag">${t("systemTag")}</span>` : ""}${p.uninstallable ? "" : `<span class="tag">${t("noRemoveTag")}</span>`}</div>
@@ -1013,38 +1074,51 @@ function renderPrograms() {
       <span class="cell">${esc(p.version || "-")}</span>
       <span class="cell">${esc(p.install_date || "-")}</span>
       <span class="cell">${formatSize(p.size_kb)}</span>
-      <span class="row-status" style="text-align:right">${statusHtml(p)}${state.batch ? "" : `<div><button class="btn small danger force-btn" data-id="${esc(p.id)}">${t("forceDelete")}</button></div>`}</span>
+      <span class="row-status" style="text-align:right">${statusHtml(p)}${!state.batch && p.uninstallable && !p.system ? `<div><button class="btn small danger force-btn" data-id="${esc(p.id)}">${t("forceDelete")}</button></div>` : ""}</span>
     </div>`;
   }
   card.innerHTML = html;
 
   const selectAll = $("selectAllCheck");
-  if (selectAll) {
-    selectAll.addEventListener("change", () => {
-      if (selectAll.checked) {
-        // 전체 선택은 보이는 목록의 삭제 가능한 프로그램을 전부 선택
-        state.selected = new Set(selectable.map((p) => p.id));
-      } else {
-        state.selected.clear();
-      }
-      renderPrograms();
-    });
-  }
-  card.querySelectorAll(".prog-check").forEach((box) => {
-    box.addEventListener("change", () => {
-      if (box.checked) state.selected.add(box.dataset.id);
-      else state.selected.delete(box.dataset.id);
-      renderPrograms();
-    });
-  });
-  card.querySelectorAll(".force-btn").forEach((btn) =>
-    btn.addEventListener("click", () => {
-      const program = state.programs.find((x) => x.id === btn.dataset.id);
-      if (program) runForceDelete(program);
-    }));
+  if (selectAll) selectAll.indeterminate = someSelected && !allSelected;
   updateSummary(list);
   updateBatchBar();
 }
+
+// 목록 이벤트 위임: 행마다 리스너를 붙이지 않고, 체크 시 행만 갱신한다.
+$("programCard").addEventListener("change", (e) => {
+  const box = e.target;
+  if (box.id === "selectAllCheck") {
+    // 보이는 목록의 삭제 가능한 항목만 더하고/뺀다 (숨은 선택 유지)
+    const selectable = state.renderedList.filter((p) => p.uninstallable && !p.system);
+    for (const p of selectable) {
+      if (box.checked) state.selected.add(p.id);
+      else state.selected.delete(p.id);
+    }
+    renderPrograms();
+    return;
+  }
+  if (!box.classList.contains("prog-check")) return;
+  if (box.checked) state.selected.add(box.dataset.id);
+  else state.selected.delete(box.dataset.id);
+  const row = box.closest(".row");
+  if (row) row.classList.toggle("selected", box.checked);
+  const selectable = state.renderedList.filter((p) => p.uninstallable && !p.system);
+  const selectAll = $("selectAllCheck");
+  if (selectAll) {
+    const all = selectable.length > 0 && selectable.every((p) => state.selected.has(p.id));
+    selectAll.checked = all;
+    selectAll.indeterminate = !all && selectable.some((p) => state.selected.has(p.id));
+  }
+  updateSummary(state.renderedList);
+  updateBatchBar();
+});
+$("programCard").addEventListener("click", (e) => {
+  const btn = e.target.closest(".force-btn");
+  if (!btn || btn.disabled) return;
+  const program = state.programs.find((x) => x.id === btn.dataset.id);
+  if (program) runForceDelete(program);
+});
 
 function updateSummary(list) {
   const selectedPrograms = state.programs.filter((p) => state.selected.has(p.id));
@@ -1062,20 +1136,25 @@ function updateBatchBar() {
   const running = !!state.batch;
   bar.classList.toggle("show", n > 0 || running);
   $("batchInfo").textContent = n > 0 ? t("selectedCount", { n }) : "";
-  $("deleteSelectedBtn").disabled = n === 0 || running;
+  updateActionLocks();
 }
 
 async function loadPrograms() {
+  if (state.batch) return; // 삭제 중 새로고침으로 상태가 깨지지 않게
+  const gen = ++state.loadGen;
   hideBanner("programBanner");
   $("programCard").innerHTML = `<div class="empty"><span class="big">🔄</span>${esc(t("loading"))}</div>`;
   try {
-    state.programs = await invoke("list_programs");
+    const programs = await invoke("list_programs");
+    if (gen !== state.loadGen) return; // 오래된 응답 무시
+    state.programs = programs;
     state.selected.clear();
     state.status.clear();
     renderPrograms();
   } catch (e) {
+    if (gen !== state.loadGen) return;
     const msg = String(e && e.message || e);
-    showBanner("programBanner", "err",
+    showBannerR("programBanner", "err", () =>
       esc(msg === "TAURI_UNAVAILABLE" ? t("notTauri") : t("loadError") + " " + msg));
     state.programs = [];
     renderPrograms();
@@ -1085,21 +1164,59 @@ async function loadPrograms() {
 // ---------------------------------------------------------------------------
 // 확인 모달
 // ---------------------------------------------------------------------------
+// 모달 큐: 겹쳐 호출돼도 순서대로 보여주고 모든 Promise를 resolve한다.
 let modalResolve = null;
+let modalActive = false;
+const modalQueue = [];
+let modalReturnFocus = null;
 function showModal(title, bodyHtml, confirmLabel) {
-  $("modalTitle").textContent = title;
-  $("modalBody").innerHTML = bodyHtml;
-  $("modalConfirm").textContent = confirmLabel;
+  return new Promise((resolve) => {
+    modalQueue.push({ title, bodyHtml, confirmLabel, resolve });
+    updateActionLocks();
+    pumpModalQueue();
+  });
+}
+function pumpModalQueue() {
+  if (modalActive || !modalQueue.length) return;
+  const next = modalQueue.shift();
+  modalActive = true;
+  modalResolve = next.resolve;
+  modalReturnFocus = document.activeElement;
+  $("modalTitle").textContent = next.title;
+  $("modalBody").innerHTML = next.bodyHtml;
+  $("modalConfirm").textContent = next.confirmLabel;
+  $("modalCancel").textContent = t("cancel");
   $("modalBack").classList.add("show");
-  return new Promise((resolve) => { modalResolve = resolve; });
+  updateActionLocks();
+  $("modalCancel").focus();
 }
 function closeModal(result) {
+  if (!modalActive) return;
+  modalActive = false;
   $("modalBack").classList.remove("show");
-  if (modalResolve) { modalResolve(result); modalResolve = null; }
+  const resolve = modalResolve;
+  modalResolve = null;
+  if (modalReturnFocus && modalReturnFocus.focus) modalReturnFocus.focus();
+  if (resolve) resolve(result);
+  updateActionLocks();
+  pumpModalQueue();
 }
 $("modalCancel").addEventListener("click", () => closeModal(false));
 $("modalConfirm").addEventListener("click", () => closeModal(true));
 $("modalBack").addEventListener("click", (e) => { if (e.target === $("modalBack")) closeModal(false); });
+document.addEventListener("keydown", (e) => {
+  if (!modalActive) return;
+  if (e.key === "Escape") { closeModal(false); return; }
+  if (e.key === "Tab") {
+    const focusables = [$("modalCancel"), $("modalConfirm")];
+    const idx = focusables.indexOf(document.activeElement);
+    e.preventDefault();
+    const next = e.shiftKey
+      ? focusables[(idx <= 0 ? focusables.length : idx) - 1]
+      : focusables[(idx + 1) % focusables.length];
+    next.focus();
+  }
+});
 
 // ---------------------------------------------------------------------------
 // 병렬 삭제 큐
@@ -1112,8 +1229,14 @@ function effectiveQuiet(p) {
 function updateProgress() {
   const b = state.batch;
   if (!b) return;
+  const pct = b.total ? Math.min(100, (b.finished / b.total) * 100) : 0;
   $("progressCount").textContent = `${b.finished}/${b.total}`;
-  $("progressFill").style.width = (b.total ? (b.finished / b.total) * 100 : 0) + "%";
+  $("progressFill").style.width = pct + "%";
+  $("progressTrack").setAttribute("aria-valuenow", String(Math.round(pct)));
+}
+function setProgressTitle(key) {
+  state.progressTitleKey = key;
+  $("progressTitle").textContent = t(key);
 }
 function updateRowStatus(p) {
   const row = document.querySelector(`.row[data-id="${CSS.escape(p.id)}"] .row-status`);
@@ -1127,6 +1250,9 @@ function updateRowStatus(p) {
 // 삭제 전용 화면: 1단계 프로그램 삭제 / 2단계 잔여 파일 삭제를 따로 표시
 // ---------------------------------------------------------------------------
 function openDeleteScreen(programs) {
+  state.deletePrograms = programs;
+  state.lastLeftovers = null;
+  state.deleteSubRender = null;
   $("deleteScreenTitle").textContent = t("deleteScreenTitle");
   $("deleteScreenSub").textContent = "";
   $("phaseProgramsTitle").textContent = t("phasePrograms");
@@ -1165,7 +1291,12 @@ function leftoverKindLabel(kind) {
   return map[kind] ? t(map[kind]) : kind;
 }
 function renderDeleteScreenLeftovers(items, states, errors) {
-  $("phaseLeftoversCount").textContent = items.length ? `${items.length}` : "";
+  state.lastLeftovers = { items, states, errors };
+  const runningCount = states.filter((x) => x === "running").length;
+  const settledCount = states.filter((x) => x === "done" || x === "failed" || x === "scheduled").length;
+  $("phaseLeftoversCount").textContent = !items.length ? ""
+    : runningCount ? `${t("stRunning")} (${items.length})`
+    : `${settledCount}/${items.length}`;
   if (!items.length) {
     $("phaseLeftoversList").innerHTML =
       `<div class="phase-empty">${esc(t("leftoverNone"))}</div>`;
@@ -1203,12 +1334,24 @@ async function runBatch(programs, useRestorePoint) {
     finished: 0,
     results: [],
     cancelled: false,
+    schedule: null,
+    // 복원 지점 생성 중에도 취소가 동작하게 처음부터 정의한다.
+    cancel: () => {
+      if (batch.cancelled) return;
+      batch.cancelled = true;
+      for (const p of batch.queue) {
+        state.status.set(p.id, { state: "cancelled", message: "" });
+        updateRowStatus(p);
+      }
+      batch.queue = [];
+      if (batch.schedule) batch.schedule();
+    },
   };
   state.batch = batch;
   for (const p of programs) state.status.set(p.id, { state: "waiting", message: "" });
   renderPrograms();
   $("progressWrap").classList.add("show");
-  $("progressTitle").textContent = t("deleting");
+  setProgressTitle("deleting");
   $("progressNote").textContent = "";
   updateProgress();
   updateBatchBar();
@@ -1222,7 +1365,7 @@ async function runBatch(programs, useRestorePoint) {
       const r = await invoke("create_restore_point", { description: "도화가 CLEANER 삭제 전" });
       invoke("add_history", { entry: {
         action: "restore_point", target: programs.map((p) => p.name).join(", "),
-        result: r.success ? "성공" : "실패", detail: r.message, backup_dir: null,
+        result: r.success ? "ok" : "fail", detail: r.message, backup_dir: null,
       }}).catch(() => {});
       $("progressNote").textContent = r.success ? r.message : t("restoreFailedProceed");
       $("deleteScreenSub").textContent = $("progressNote").textContent;
@@ -1231,7 +1374,7 @@ async function runBatch(programs, useRestorePoint) {
     }
   }
 
-  await new Promise((resolveBatch) => {
+  if (!batch.cancelled) await new Promise((resolveBatch) => {
     const schedule = () => {
       if (batch.queue.length === 0 && batch.running.size === 0) {
         resolveBatch();
@@ -1275,54 +1418,52 @@ async function runBatch(programs, useRestorePoint) {
       updateProgress();
       invoke("add_history", { entry: {
         action: "uninstall", target: program.name,
-        result: result.success ? "성공" : "실패",
+        result: result.success ? "ok" : "fail",
         detail: result.message +
-          (result.exit_code != null ? ` (종료 코드 ${result.exit_code})` : ""),
+          (result.exit_code != null ? ` (${t("detailExitCode", { code: result.exit_code })})` : ""),
         backup_dir: null,
       }}).catch(() => {});
       schedule();
     };
 
-    batch.cancel = () => {
-      batch.cancelled = true;
-      for (const p of batch.queue) {
-        state.status.set(p.id, { state: "cancelled", message: "" });
-        updateRowStatus(p);
-        batch.finished += 1;
-      }
-      batch.queue = [];
-      updateProgress();
-      schedule();
-    };
-
+    batch.schedule = schedule;
     schedule();
   });
 
   const ok = batch.results.filter((r) => r.result.success).length;
   const fail = batch.results.length - ok;
   const reboot = batch.results.some((r) => r.result.reboot_required);
-  state.batch = null;
+  batch.finished = batch.total;
+  updateProgress();
+  updateDeleteScreenProgramCount();
   state.selected.clear();
 
-  // 삭제에 성공한 프로그램의 잔여 항목(확실·보통)을 한 번에 함께 삭제
-  // 찾은 잔여 항목은 전부 함께 삭제
-  let leftoverMsg = "";
+  // 잔여 삭제까지 끝나야 busy(state.batch)를 푼다.
+  let leftover = { msg: "", fail: 0, scanFailures: 0 };
   const succeeded = batch.results.filter((r) => r.result.success).map((r) => r.program);
   if (succeeded.length) {
-    leftoverMsg = await deleteLeftoversForPrograms(succeeded);
+    leftover = await deleteLeftoversForPrograms(succeeded);
   } else {
-    renderDeleteScreenLeftovers([], []);
+    renderDeleteScreenLeftovers([], [], []);
   }
+  state.batch = null;
 
+  const summaryText = () =>
+    t("batchDone", { ok, fail, reboot: reboot ? t("rebootNote") : "" }) +
+    (leftover.msgRender ? leftover.msgRender() : leftover.msg);
+  state.deleteSubRender = summaryText;
   $("progressWrap").classList.remove("show");
-  showBanner("programBanner", fail === 0 ? "ok" : "warn",
-    esc(t("batchDone", { ok, fail, reboot: reboot ? t("rebootNote") : "" }) + leftoverMsg) +
-    `<div class="actions">
-       <button class="btn small" id="refreshAfterBtn">${t("refreshListBtn")}</button>
-     </div>`);
-  $("refreshAfterBtn").addEventListener("click", loadPrograms);
-  $("deleteScreenSub").textContent =
-    t("batchDone", { ok, fail, reboot: reboot ? t("rebootNote") : "" }) + leftoverMsg;
+  showBannerR("programBanner",
+    fail === 0 && leftover.fail === 0 && leftover.scanFailures === 0 ? "ok" : "warn",
+    () => esc(summaryText()) +
+      `<div class="actions">
+         <button class="btn small" id="refreshAfterBtn">${t("refreshListBtn")}</button>
+       </div>`);
+  // 배너가 언어 변경으로 다시 그려져도 버튼이 동작하게 위임으로 건다.
+  $("programBanner").onclick = (e) => {
+    if (e.target.id === "refreshAfterBtn") loadPrograms();
+  };
+  $("deleteScreenSub").textContent = summaryText();
   $("deleteScreenCancel").style.display = "none";
   $("deleteScreenClose").style.display = "";
   renderPrograms();
@@ -1334,7 +1475,8 @@ $("cancelBatchBtn").addEventListener("click", () => {
 
 $("deleteSelectedBtn").addEventListener("click", async () => {
   if (state.batch) return;
-  const programs = state.programs.filter((p) => state.selected.has(p.id) && p.uninstallable);
+  const programs = state.programs.filter(
+    (p) => state.selected.has(p.id) && p.uninstallable && !p.system);
   if (programs.length === 0) return;
   const listHtml = programs.map((p) => `<div>• ${esc(p.name)}</div>`).join("");
   const confirmed = await showModal(
@@ -1342,7 +1484,7 @@ $("deleteSelectedBtn").addEventListener("click", async () => {
     `${esc(t("confirmDeleteBody", { n: programs.length }))}<div class="modal-list">${listHtml}</div>`,
     t("confirmDeleteBtn", { n: programs.length }),
   );
-  if (!confirmed) return;
+  if (!confirmed || state.batch || state.updating) return; // 모달 대기 중 다른 삭제/업데이트가 시작됐으면 중단
   runBatch(programs, $("batchRestoreCheck").checked);
 });
 
@@ -1351,13 +1493,13 @@ $("deleteSelectedBtn").addEventListener("click", async () => {
 // 강제 삭제: 제거 프로그램 없이 프로세스 종료 후 잔여 전체 삭제
 // ---------------------------------------------------------------------------
 async function runForceDelete(program) {
-  if (state.batch) return;
+  if (state.batch || program.system || !program.uninstallable) return;
   const confirmed = await showModal(
     t("forceConfirmTitle"),
     esc(t("forceConfirmBody", { name: program.name })),
     t("forceDelete"),
   );
-  if (!confirmed) return;
+  if (!confirmed || state.batch || state.updating) return;
 
   state.batch = { finished: 0, total: 1, queue: [], running: new Map(),
     results: [], cancelled: false, cancel: () => {} };
@@ -1378,7 +1520,7 @@ async function runForceDelete(program) {
     }
   }
 
-  let ok = false;
+  let resultCode = "fail";
   let message = "";
   try {
     const prep = await invoke("force_prepare", { id: program.id });
@@ -1390,20 +1532,21 @@ async function runForceDelete(program) {
     state.status.set(program.id, { state: "done", message });
     state.batch.finished = 1;
     updateRowStatus(program);
-    const leftoverMsg = await deleteLeftoversForPrograms([target]);
-    ok = true;
-    $("deleteScreenSub").textContent = message + leftoverMsg;
+    const leftover = await deleteLeftoversForPrograms([target]);
+    resultCode = leftover.fail === 0 && leftover.scanFailures === 0 ? "ok" : "partial";
+    state.deleteSubRender = () => message + leftover.msgRender();
+    $("deleteScreenSub").textContent = state.deleteSubRender();
   } catch (e) {
     message = String(e && e.message || e);
     state.status.set(program.id, { state: "failed", message });
     state.batch.finished = 1;
     updateRowStatus(program);
-    renderDeleteScreenLeftovers([], []);
+    renderDeleteScreenLeftovers([], [], []);
     $("deleteScreenSub").textContent = message;
   }
   invoke("add_history", { entry: {
     action: "force", target: program.name,
-    result: ok ? "성공" : "실패", detail: message, backup_dir: null,
+    result: resultCode, detail: message, backup_dir: null,
   }}).catch(() => {});
   state.batch = null;
   state.selected.delete(program.id);
@@ -1415,7 +1558,8 @@ async function runForceDelete(program) {
 // 삭제가 끝나면 다시 검사해 새로 발견된 항목을 한 번 더 삭제한다 (재검사 최대 2회).
 // 이미 시도한 항목(실패/예약 포함)은 다시 시도하지 않아 무한 반복을 막는다.
 async function deleteLeftoversForPrograms(programs) {
-  $("progressTitle").textContent = t("autoLeftoverScanning");
+  $("deleteScreenCancel").style.display = "none"; // 잔여 단계에서는 취소 불가
+  setProgressTitle("autoLeftoverScanning");
   $("progressNote").textContent = "";
   try {
     const autoItems = [];
@@ -1457,50 +1601,65 @@ async function deleteLeftoversForPrograms(programs) {
       renderDeleteScreenLeftovers(autoItems, leftoverStates, leftoverErrors);
     };
 
-    const firstItems = await collectLeftovers(programs);
+    const first = await collectLeftovers(programs);
+    const firstItems = first.items;
+    const scanFailedPrograms = new Set(first.failures.map((f) => f.name));
+    let scanFailures = scanFailedPrograms.size;
     renderDeleteScreenLeftovers(firstItems, firstItems.map(() => "waiting"), []);
-    if (firstItems.length) {
-      await deleteRound(firstItems);
+    if (firstItems.length || scanFailures) {
+      if (firstItems.length) await deleteRound(firstItems);
       // 삭제 후 재검사: 새로 나타난 항목만 골라 최대 2회 더 삭제한다.
       for (let round = 0; round < 2; round++) {
-        $("progressTitle").textContent = t("leftoverRescanning");
+        setProgressTitle("leftoverRescanning");
         $("phaseLeftoversCount").textContent = t("leftoverRescanning");
         const found = await collectLeftovers(programs);
-        const fresh = found.filter(
+        for (const f of found.failures) scanFailedPrograms.add(f.name);
+        scanFailures = scanFailedPrograms.size;
+        const fresh = found.items.filter(
           (i) => !attempted.has(i.kind + "|" + i.path.toLowerCase()));
         if (!fresh.length) break;
         rescanRounds++;
-        $("progressTitle").textContent = t("autoLeftoverScanning");
+        setProgressTitle("autoLeftoverScanning");
         await deleteRound(fresh);
       }
       renderDeleteScreenLeftovers(autoItems, leftoverStates, leftoverErrors);
       invoke("add_history", { entry: {
         action: "leftovers",
-        target: autoItems.map((i) => i.label).join(", "),
-        result: allFailed.length === 0 ? "성공" : "일부 실패",
-        detail: `프로그램 삭제와 함께 자동 정리: 성공 ${allDeleted.length}개, 실패 ${allFailed.length}개` +
-          (rescanRounds ? `, 재검사 ${rescanRounds}회 추가 삭제` : "") +
-          (allScheduled.length ? `, 재부팅 후 삭제 예약 ${allScheduled.length}개` : "") +
+        target: autoItems.length ? autoItems.map((i) => i.label).join(", ")
+          : programs.map((p) => p.name).join(", "),
+        result: allFailed.length === 0 && scanFailures === 0 ? "ok"
+          : allDeleted.length || allScheduled.length ? "partial" : "fail",
+        detail: t("detailLeftover", {
+          ok: allDeleted.length, fail: allFailed.length,
+          rescan: rescanRounds ? t("detailRescan", { n: rescanRounds }) : "",
+          scheduled: allScheduled.length ? t("detailScheduled", { n: allScheduled.length }) : "",
+        }) +
           (allFailed.length
             ? " / " + allFailed.map((f) => `${f.path}: ${f.error}`).join(" / ")
             : ""),
         backup_dir: backupDir,
       }}).catch(() => {});
     }
+    if (scanFailures && !autoItems.length) {
+      $("phaseLeftoversList").innerHTML =
+        `<div class="phase-empty">${esc(t("leftoverScanFailed", { n: scanFailures }))}</div>`;
+      $("phaseLeftoversCount").textContent = "";
+    }
     const failedPaths = new Set(allFailed.map((f) => f.path.toLowerCase()));
     const failedItems = autoItems.filter((i) => failedPaths.has(i.path.toLowerCase()));
-    return " " + t("autoLeftoverDone", {
-      ok: allDeleted.length,
-      failNote: (failedItems.length
-        ? t("autoLeftoverFailNote", { fail: failedItems.length }) : "") +
-        (allScheduled.length
-          ? t("autoLeftoverScheduledNote", { n: allScheduled.length }) : ""),
-      remainNote: "",
-    });
+    const msgRender = () => " " + t("autoLeftoverDone", {
+        ok: allDeleted.length,
+        failNote: (failedItems.length
+          ? t("autoLeftoverFailNote", { fail: failedItems.length }) : "") +
+          (allScheduled.length
+            ? t("autoLeftoverScheduledNote", { n: allScheduled.length }) : ""),
+      }) + (scanFailures ? " " + t("leftoverScanFailed", { n: scanFailures }) : "");
+    return { msg: msgRender(), msgRender, fail: failedItems.length, scanFailures };
   } catch (e) {
     $("phaseLeftoversList").innerHTML =
       `<div class="phase-empty">${esc(String(e && e.message || e))}</div>`;
-    return " " + String(e && e.message || e);
+    const errMsg = " " + String(e && e.message || e);
+    return { msg: errMsg, msgRender: () => errMsg, fail: 1, scanFailures: 0 };
   }
 }
 
@@ -1508,23 +1667,27 @@ async function deleteLeftoversForPrograms(programs) {
 // 설치 모니터링
 // ---------------------------------------------------------------------------
 async function runMonitorInstall() {
+  if (state.toolBusy.has("monitor")) return;
+  state.toolBusy.add("monitor");
   const btn = $("monitorBtn");
   btn.disabled = true;
-  showBanner("toolsBanner", "warn", esc(t("monitorRunning")));
+  showBannerR("toolsBanner", "warn", () => esc(t("monitorRunning")));
   try {
     const record = await invoke("monitor_install");
     if (!record) {
-      showBanner("toolsBanner", "warn", esc(t("monitorCancelled")));
+      showBannerR("toolsBanner", "warn", () => esc(t("monitorCancelled")));
       return;
     }
     invoke("add_history", { entry: {
-      action: "monitor", target: record.program_name, result: "성공",
-      detail: `폴더 ${record.paths.length}개, 레지스트리 ${record.registry_keys.length}개, 시작 프로그램 ${record.startup_values.length}개 기록`,
+      action: "monitor", target: record.program_name, result: "ok",
+      detail: t("monitorPaths", {
+        paths: record.paths.length, keys: record.registry_keys.length,
+        startup: record.startup_values.length }),
       backup_dir: null,
     }}).catch(() => {});
     state.toolsLoaded = false;
     await loadPrograms();
-    showBanner("toolsBanner", "ok", esc(t("monitorDone", {
+    showBannerR("toolsBanner", "ok", () => esc(t("monitorDone", {
       name: record.program_name,
       paths: record.paths.length,
       keys: record.registry_keys.length,
@@ -1533,6 +1696,7 @@ async function runMonitorInstall() {
   } catch (e) {
     showBanner("toolsBanner", "err", esc(String(e && e.message || e)));
   } finally {
+    state.toolBusy.delete("monitor");
     btn.disabled = false;
   }
 }
@@ -1540,9 +1704,24 @@ async function runMonitorInstall() {
 // ---------------------------------------------------------------------------
 // 도구 화면
 // ---------------------------------------------------------------------------
-function toolsError(e) {
-  showBanner("toolsBanner", "err", esc(String(e && e.message || e)));
+function toolsError(e, key) {
+  // 여러 조회가 동시에 실패해도 마지막 오류만 남지 않게 모아 보여준다.
+  state.toolErrors.set(key || "action", String(e && e.message || e));
+  showBanner("toolsBanner", "err",
+    [...state.toolErrors.values()].map((m) => esc(m)).join("<br>"));
 }
+function toolsErrorClear(key) {
+  if (state.toolErrors.delete(key) && state.toolErrors.size === 0) hideBanner("toolsBanner");
+  else if (state.toolErrors.size) {
+    showBanner("toolsBanner", "err",
+      [...state.toolErrors.values()].map((m) => esc(m)).join("<br>"));
+  }
+}
+function nextToolGen(key) {
+  state.toolGen[key] = (state.toolGen[key] || 0) + 1;
+  return state.toolGen[key];
+}
+function toolGenCurrent(key, gen) { return state.toolGen[key] === gen; }
 function emptyCard(card, key) {
   card.innerHTML = `<div class="empty">${esc(t(key || "toolsEmpty"))}</div>`;
 }
@@ -1552,27 +1731,35 @@ function loadingCard(card) {
 
 async function loadStoreApps() {
   const card = $("storeCard");
+  const gen = nextToolGen("store");
   loadingCard(card);
   try {
     const apps = await invoke("list_store_apps");
+    if (!toolGenCurrent("store", gen)) return;
+    toolsErrorClear("store");
     if (!apps.length) { emptyCard(card); return; }
     card.innerHTML = apps.map((a) => `
       <div class="tool-row">
         <input type="checkbox" class="store-check" value="${esc(a.package_full_name)}"
+          aria-label="${esc(a.name)}"
           data-name="${esc(a.name)}" ${a.removable ? "" : "disabled"}>
         <span class="grow"><div class="prog-name">${esc(a.name)}${a.warning ? `<span class="tag">${t("protectedTag")}</span>` : ""}</div>
         <div class="tool-sub">${esc(a.publisher || "")}</div></span>
         <span class="cell">${esc(a.version || "-")}</span>
       </div>`).join("");
-  } catch (e) { emptyCard(card); toolsError(e); }
+  } catch (e) { if (toolGenCurrent("store", gen)) { emptyCard(card); toolsError(e, "store"); } }
 }
 
 async function deleteSelectedStoreApps() {
+  if (state.toolBusy.has("store")) return;
   const checked = [...document.querySelectorAll(".store-check:checked")];
   if (!checked.length) return;
   const confirmed = await showModal(t("toolStore"),
     esc(t("storeConfirmBody", { n: checked.length })), t("deleteBtn"));
-  if (!confirmed) return;
+  if (!confirmed || state.toolBusy.has("store")) return;
+  state.toolBusy.add("store");
+  $("storeDeleteBtn").disabled = true;
+  try {
   let ok = 0;
   const failures = [];
   for (const box of checked) {
@@ -1580,30 +1767,38 @@ async function deleteSelectedStoreApps() {
       await invoke("remove_store_app", { packageFullName: box.value });
       ok += 1;
       invoke("add_history", { entry: {
-        action: "store", target: box.dataset.name, result: "성공",
+        action: "store", target: box.dataset.name, result: "ok",
         detail: box.value, backup_dir: null,
       }}).catch(() => {});
     } catch (e) {
       failures.push(`${box.dataset.name}: ${String(e && e.message || e)}`);
     }
   }
-  showBanner("toolsBanner", failures.length ? "warn" : "ok",
+  showBannerR("toolsBanner", failures.length ? "warn" : "ok", () =>
     esc(t("batchDone", { ok, fail: failures.length, reboot: "" }) +
       (failures.length ? " " + failures.join(" / ") : "")));
+  } finally {
+    state.toolBusy.delete("store");
+    $("storeDeleteBtn").disabled = false;
+  }
   loadStoreApps();
 }
 
 async function loadStartupItems() {
   const card = $("startupCard");
+  const gen = nextToolGen("startup");
   loadingCard(card);
   try {
     const items = await invoke("list_startup_items");
+    if (!toolGenCurrent("startup", gen)) return;
+    toolsErrorClear("startup");
     if (!items.length) { emptyCard(card); return; }
     card.innerHTML = items.map((i) => `
       <div class="tool-row">
         <span class="grow"><div class="prog-name">${esc(i.name)}</div>
         <div class="tool-sub">${esc(i.command)}</div></span>
         <label class="switch"><input type="checkbox" class="startup-toggle"
+          aria-label="${esc(i.name)}"
           data-id="${esc(i.id)}" ${i.enabled ? "checked" : ""}>
           <span class="track"></span><span class="thumb"></span></label>
       </div>`).join("");
@@ -1618,14 +1813,17 @@ async function loadStartupItems() {
         }
         loadStartupItems();
       }));
-  } catch (e) { emptyCard(card); toolsError(e); }
+  } catch (e) { if (toolGenCurrent("startup", gen)) { emptyCard(card); toolsError(e, "startup"); } }
 }
 
 async function loadExtensions() {
   const card = $("extCard");
+  const gen = nextToolGen("ext");
   loadingCard(card);
   try {
     const exts = await invoke("list_browser_extensions");
+    if (!toolGenCurrent("ext", gen)) return;
+    toolsErrorClear("ext");
     if (!exts.length) { emptyCard(card); return; }
     card.innerHTML = exts.map((x) => `
       <div class="tool-row">
@@ -1637,18 +1835,27 @@ async function loadExtensions() {
       </div>`).join("");
     card.querySelectorAll(".ext-delete").forEach((btn) =>
       btn.addEventListener("click", async () => {
+        const busyKey = "ext:" + btn.dataset.path;
+        if (state.toolBusy.has(busyKey)) return;
         const confirmed = await showModal(t("toolExtensions"),
           esc(t("extDeleteConfirm", { name: btn.dataset.name })), t("deleteBtn"));
-        if (!confirmed) return;
+        if (!confirmed || state.toolBusy.has(busyKey)) return;
+        state.toolBusy.add(busyKey);
+        btn.disabled = true;
         try {
           await invoke("delete_browser_extension", { path: btn.dataset.path });
         } catch (e) { toolsError(e); }
+        state.toolBusy.delete(busyKey);
         loadExtensions();
       }));
-  } catch (e) { emptyCard(card); toolsError(e); }
+  } catch (e) { if (toolGenCurrent("ext", gen)) { emptyCard(card); toolsError(e, "ext"); } }
 }
 
 async function runShred() {
+  if (state.toolBusy.has("shred")) return;
+  state.toolBusy.add("shred");
+  $("shredBtn").disabled = true;
+  try {
   let paths;
   try {
     paths = await invoke("pick_files_for_shred");
@@ -1666,22 +1873,30 @@ async function runShred() {
     card.innerHTML =
       result.deleted.map((p) => `<div class="tool-row"><span class="grow">${esc(p)}</span><span class="status done">✅ ${t("stDone")}</span></div>`).join("") +
       result.failed.map((f) => `<div class="tool-row"><span class="grow">${esc(f.path)}<div class="tool-sub">${esc(f.error)}</div></span><span class="status failed">❌ ${t("stFailed")}</span></div>`).join("");
-    showBanner("toolsBanner", result.failed.length ? "warn" : "ok",
+    showBannerR("toolsBanner", result.failed.length ? "warn" : "ok", () =>
       esc(t("shredDone", { ok: result.deleted.length, fail: result.failed.length })));
     invoke("add_history", { entry: {
       action: "shred", target: paths.join(", "),
-      result: result.failed.length === 0 ? "성공" : "일부 실패",
-      detail: `성공 ${result.deleted.length}개, 실패 ${result.failed.length}개`,
+      result: result.failed.length === 0 ? "ok"
+        : result.deleted.length ? "partial" : "fail",
+      detail: t("detailCounts", { ok: result.deleted.length, fail: result.failed.length }),
       backup_dir: null,
     }}).catch(() => {});
   } catch (e) { toolsError(e); }
+  } finally {
+    state.toolBusy.delete("shred");
+    $("shredBtn").disabled = false;
+  }
 }
 
 async function loadWinget() {
   const card = $("wingetCard");
+  const gen = nextToolGen("winget");
   loadingCard(card);
   try {
     const upgrades = await invoke("list_winget_upgrades");
+    if (!toolGenCurrent("winget", gen)) return;
+    toolsErrorClear("winget");
     if (!upgrades.length) { emptyCard(card, "wingetNone"); return; }
     card.innerHTML = upgrades.map((u) => `
       <div class="tool-row">
@@ -1691,22 +1906,29 @@ async function loadWinget() {
       </div>`).join("");
     card.querySelectorAll(".winget-upgrade").forEach((btn) =>
       btn.addEventListener("click", async () => {
+        const busyKey = "winget:" + btn.dataset.id;
+        if (state.toolBusy.has(busyKey)) return;
+        state.toolBusy.add(busyKey);
         btn.disabled = true;
         btn.textContent = t("wingetUpgrading");
         try {
           const msg = await invoke("upgrade_winget_package", { id: btn.dataset.id });
           showBanner("toolsBanner", "ok", esc(msg));
         } catch (e) { toolsError(e); }
+        state.toolBusy.delete(busyKey);
         loadWinget();
       }));
-  } catch (e) { emptyCard(card); toolsError(e); }
+  } catch (e) { if (toolGenCurrent("winget", gen)) { emptyCard(card); toolsError(e, "winget"); } }
 }
 
 async function loadMonitors() {
   const card = $("monitorsCard");
+  const gen = nextToolGen("monitors");
   loadingCard(card);
   try {
     const records = await invoke("list_monitors");
+    if (!toolGenCurrent("monitors", gen)) return;
+    toolsErrorClear("monitors");
     if (!records.length) { emptyCard(card, "monitorsEmpty"); return; }
     card.innerHTML = records.map((r) => {
       const time = new Date(r.timestamp * 1000).toLocaleString(
@@ -1722,16 +1944,22 @@ async function loadMonitors() {
     }).join("");
     card.querySelectorAll(".monitor-delete").forEach((btn) =>
       btn.addEventListener("click", async () => {
+        const busyKey = "monitorDel:" + btn.dataset.name;
+        if (state.toolBusy.has(busyKey)) return;
+        state.toolBusy.add(busyKey);
+        btn.disabled = true;
         try {
           await invoke("delete_monitor", { programName: btn.dataset.name });
         } catch (e) { toolsError(e); }
+        state.toolBusy.delete(busyKey);
         loadMonitors();
       }));
-  } catch (e) { emptyCard(card); toolsError(e); }
+  } catch (e) { if (toolGenCurrent("monitors", gen)) { emptyCard(card); toolsError(e, "monitors"); } }
 }
 
 function loadTools() {
   state.toolsLoaded = true;
+  state.toolErrors.clear();
   hideBanner("toolsBanner");
   loadStoreApps();
   loadStartupItems();
@@ -1756,8 +1984,9 @@ document.querySelectorAll(".nav-btn").forEach((b) =>
   b.addEventListener("click", () => switchView(b.dataset.view)));
 
 async function collectLeftovers(programs) {
-  // 프로그램별 검사를 최대 4개까지 병렬로
+  // 프로그램별 검사를 최대 4개까지 병렬로. 검사 실패는 숨기지 않고 모아 반환한다.
   const found = [];
+  const failures = [];
   const seen = new Set();
   let index = 0;
   const worker = async () => {
@@ -1774,16 +2003,17 @@ async function collectLeftovers(programs) {
           const key = item.kind + "|" + item.path.toLowerCase();
           if (seen.has(key)) continue;
           seen.add(key);
-          found.push({ ...item, programName: program.name,
-            checked: item.confidence !== "low" });
+          found.push({ ...item, programName: program.name });
         }
-      } catch (e) { /* 개별 검사 실패는 건너뜀 */ }
+      } catch (e) {
+        failures.push({ name: program.name, error: String(e && e.message || e) });
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(4, programs.length) }, worker));
   const rank = { high: 0, medium: 1, low: 2 };
   found.sort((a, b) => rank[a.confidence] - rank[b.confidence]);
-  return found;
+  return { items: found, failures };
 }
 
 // ---------------------------------------------------------------------------
@@ -1791,8 +2021,10 @@ async function collectLeftovers(programs) {
 // ---------------------------------------------------------------------------
 async function loadHistory() {
   const card = $("historyCard");
+  const gen = ++state.historyGen;
   try {
     const entries = await invoke("list_history");
+    if (gen !== state.historyGen) return;
     if (!entries.length) {
       card.innerHTML = `<div class="empty"><span class="big">🕘</span>${esc(t("historyEmpty"))}</div>`;
       return;
@@ -1807,7 +2039,13 @@ async function loadHistory() {
         <div class="history-top">
           <span class="tag">${actionLabel[e.action] || esc(e.action)}</span>
           <b>${esc(e.target)}</b>
-          <span class="status ${e.result === "성공" ? "done" : "failed"}">${esc(e.result)}</span>
+          ${(() => {
+            const code = { ok: "ok", partial: "partial", fail: "fail",
+              "성공": "ok", "일부 실패": "partial", "실패": "fail" }[e.result] || "fail";
+            const cls = code === "ok" ? "done" : code === "partial" ? "partial" : "failed";
+            const label = t(code === "ok" ? "resultOk" : code === "partial" ? "resultPartial" : "resultFail");
+            return `<span class="status ${cls}">${esc(label)}</span>`;
+          })()}
           <span class="history-time">${esc(time)}</span>
         </div>
         <div class="history-detail">${esc(e.detail || "")}</div>
@@ -1819,7 +2057,10 @@ async function loadHistory() {
       b.addEventListener("click", () =>
         invoke("open_folder", { path: b.dataset.path }).catch(() => {})));
   } catch (e) {
-    card.innerHTML = `<div class="empty">${esc(t("notTauri"))}</div>`;
+    if (gen !== state.historyGen) return;
+    const msg = String(e && e.message || e);
+    card.innerHTML = `<div class="empty">${esc(
+      msg === "TAURI_UNAVAILABLE" ? t("notTauri") : t("historyLoadError") + " " + msg)}</div>`;
   }
 }
 $("clearHistoryBtn").addEventListener("click", async () => {
@@ -1865,26 +2106,60 @@ function bindSettings() {
   $("languageSelect").addEventListener("change", (e) => {
     settings.language = e.target.value; saveSettings();
     applyI18n(); renderPrograms(); refreshUpdateBanner();
+    if (state.updateStatusKey) {
+      $("updateStatus").textContent = t(state.updateStatusKey, state.updateStatusParams || undefined);
+    }
+    setProgressTitle(state.progressTitleKey);
+    // 보이는 배너 문구 다시 만들기
+    for (const [id, b] of Object.entries(state.banners)) {
+      if ($(id).classList.contains("show")) showBannerR(id, b.kind, b.render);
+    }
+    if (state.deleteSubRender) $("deleteScreenSub").textContent = state.deleteSubRender();
+    const refreshBtn = $("refreshAfterBtn");
+    if (refreshBtn) refreshBtn.textContent = t("refreshListBtn");
+    // 삭제 화면 제목/상태 다시 그리기
+    if ($("deleteScreen").classList.contains("show")) {
+      $("deleteScreenTitle").textContent = t("deleteScreenTitle");
+      $("phaseProgramsTitle").textContent = t("phasePrograms");
+      $("phaseLeftoversTitle").textContent = t("phaseLeftovers");
+      $("deleteScreenCancel").textContent = t("cancel");
+      $("deleteScreenClose").textContent = t("backToList");
+      for (const p of state.deletePrograms) updateDeleteScreenProgram(p);
+      if (state.lastLeftovers) {
+        const l = state.lastLeftovers;
+        renderDeleteScreenLeftovers(l.items, l.states, l.errors);
+      }
+    }
     state.toolsLoaded = false;
     if ($("view-tools").classList.contains("active")) loadTools();
+    if ($("view-history").classList.contains("active")) loadHistory();
   });
   $("installWatchCheck").checked = !!settings.installWatch;
   $("installWatchCheck").addEventListener("change", async (e) => {
     const enabled = e.target.checked;
+    e.target.disabled = true;
     try {
       await invoke("set_install_watch", { enabled });
       settings.installWatch = enabled;
       saveSettings();
-      showBanner("programBanner", "ok",
+      showBannerR("programBanner", "ok", () =>
         esc(t(enabled ? "installWatchOn" : "installWatchOff")));
     } catch (err) {
       e.target.checked = !enabled;
       showBanner("programBanner", "err", esc(String(err && err.message || err)));
+    } finally {
+      e.target.disabled = false;
     }
   });
-  // 앱 시작 시 저장된 토글 상태를 백엔드에 다시 전달
+  // 앱 시작 시 저장된 토글 상태를 백엔드에 다시 전달. 실패하면 토글을 끄고 알린다.
   if (settings.installWatch) {
-    invoke("set_install_watch", { enabled: true }).catch(() => {});
+    invoke("set_install_watch", { enabled: true }).catch((err) => {
+      settings.installWatch = false;
+      saveSettings();
+      $("installWatchCheck").checked = false;
+      showBannerR("programBanner", "err", () =>
+        esc(t("installWatchRestoreFailed") + " " + String(err && err.message || err)));
+    });
   }
   $("checkUpdateBtn").addEventListener("click", () => checkUpdate(true));
   $("downloadUpdateBtn").addEventListener("click", installUpdate);
@@ -1899,21 +2174,26 @@ function refreshUpdateBanner() {
   $("updateBannerText").textContent = t("updateBanner", { v: state.updateVersion });
 }
 
+function setUpdateStatus(key, params) {
+  state.updateStatusKey = key;
+  state.updateStatusParams = params || null;
+  $("updateStatus").textContent = t(key, params || undefined);
+}
 async function installUpdate() {
-  if (state.updating) return;
+  if (state.updating || state.batch) return; // 삭제 중 업데이트로 앱이 종료되지 않게
   state.updating = true;
   const buttons = [$("updateNowBtn"), $("downloadUpdateBtn"), $("checkUpdateBtn")];
   buttons.forEach((b) => { b.disabled = true; });
   $("updateNowBtn").textContent = t("updateDownloading");
   $("updateBannerText").textContent = t("updateDownloading");
-  $("updateStatus").textContent = t("updateDownloading");
+  setUpdateStatus("updateDownloading");
   $("updateBannerError").style.display = "none";
   $("manualDownloadBtn").style.display = "none";
   try {
     // 성공하면 백엔드가 설치를 시작하고 앱을 종료한 뒤 다시 실행한다.
     await invoke("download_and_install_update");
     $("updateBannerText").textContent = t("updateInstalling");
-    $("updateStatus").textContent = t("updateInstalling");
+    setUpdateStatus("updateInstalling");
   } catch (e) {
     state.updating = false;
     buttons.forEach((b) => { b.disabled = false; });
@@ -1923,17 +2203,19 @@ async function installUpdate() {
     $("updateBannerError").textContent = message;
     $("updateBannerError").style.display = "";
     $("manualDownloadBtn").style.display = state.updateUrl ? "" : "none";
-    $("updateStatus").textContent = message;
+    setUpdateStatus("updateFailed", { msg: String(e) });
   }
 }
 
 async function checkUpdate(manual) {
-  if (manual) $("updateStatus").textContent = t("updateChecking");
+  const gen = ++state.updateCheckGen;
+  if (manual) setUpdateStatus("updateChecking");
   try {
     const info = await invoke("check_update");
+    if (gen !== state.updateCheckGen) return; // 오래된 확인 결과 무시
     $("logoVersion").textContent = "v" + info.current_version;
     if (info.update_available) {
-      $("updateStatus").textContent = t("updateAvailable", { v: info.latest_version });
+      setUpdateStatus("updateAvailable", { v: info.latest_version });
       state.updateUrl = info.release_url || info.download_url;
       state.updateVersion = info.latest_version;
       $("downloadUpdateBtn").style.display = "";
@@ -1941,21 +2223,25 @@ async function checkUpdate(manual) {
       $("updateBanner").style.display = "";
       refreshUpdateBanner();
     } else {
-      $("updateStatus").textContent = t("updateLatest", { v: info.current_version });
+      setUpdateStatus("updateLatest", { v: info.current_version });
       state.updateVersion = null;
       $("downloadUpdateBtn").style.display = "none";
       $("updateBadge").style.display = "none";
       $("updateBanner").style.display = "none";
     }
   } catch (e) {
-    if (manual) $("updateStatus").textContent = t("updateError");
+    if (manual && gen === state.updateCheckGen) setUpdateStatus("updateError");
   }
 }
 
 // ---------------------------------------------------------------------------
 // 시작
 // ---------------------------------------------------------------------------
-$("searchInput").addEventListener("input", renderPrograms);
+let searchTimer = null;
+$("searchInput").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(renderPrograms, 150);
+});
 $("filterSelect").addEventListener("change", renderPrograms);
 $("sortSelect").addEventListener("change", renderPrograms);
 $("showSystemCheck").addEventListener("change", renderPrograms);

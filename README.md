@@ -12,8 +12,20 @@ No ads, accounts, or tracking.
 ## 다운로드
 
 [릴리스 페이지](https://github.com/LeeYuJ1n/dohwa-cleaner/releases/tag/v0.1.0)에서
-설치 파일(약 1MB)이나 포터블 exe(약 3MB)를 받을 수 있습니다. SHA256SUMS.txt로 무결성을 확인할 수 있어요.
+설치 파일 `CLEANER_0.1.0_x64-setup.exe`(약 1MB)이나 포터블
+`dohwa-cleaner-v0.1.0-portable.exe`(약 3MB)를 받을 수 있습니다.
+SHA256SUMS.txt로 무결성을 확인할 수 있어요.
 새 빌드가 나오면 프로그램 안에서 바로 업데이트할 수 있습니다.
+(포터블 exe에서 업데이트하면 설치본이 새로 설치되고, 포터블 파일 자체는
+옛 버전으로 남습니다. 포터블을 계속 쓰려면 릴리스 페이지에서 새 포터블
+파일을 다시 받아주세요.)
+
+코드 서명이 없어서 처음 실행할 때 Windows SmartScreen 경고("Windows의 PC 보호")가
+뜰 수 있습니다. "추가 정보" → "실행"을 누르면 실행됩니다.
+화면 표시에 Microsoft Edge WebView2 런타임이 필요합니다. Windows 11과
+최신 Windows 10에는 기본으로 들어 있고, 설치 파일은 없을 때 자동으로
+내려받습니다(인터넷 필요). 포터블 exe는 WebView2가 없는 PC에서는 실행되지
+않을 수 있습니다.
 
 ## 기능 (v0.1.0)
 
@@ -23,7 +35,7 @@ No ads, accounts, or tracking.
 - 삭제가 끝나면 관련된 잔여 항목을 전부 함께 삭제: 남은 폴더·파일(Program Files,
   ProgramData, AppData, Temp, Public, 문서/다운로드/바탕화면의 이름 일치 항목,
   Prefetch·최근 항목 기록 포함), 바로가기, 시작 프로그램, 레지스트리 심층 검사
-  (SOFTWARE 1~2단계, Classes/CLSID·TypeLib·Interface·AppID COM 등록, App Paths,
+  (SOFTWARE 1~3단계, Classes/CLSID·TypeLib·Interface·AppID COM 등록, App Paths,
   SharedDLLs, Shell Extensions, 우클릭 메뉴 확장, MuiCache, 파일 연결 ProgID와
   확장자 연결, URL 프로토콜 핸들러, Chrome/Edge/Firefox 네이티브 메시징 호스트,
   성능 카운터, 이벤트 공급자·채널), 환경 변수 PATH 구간,
@@ -51,7 +63,7 @@ No ads, accounts, or tracking.
 - 도구 메뉴: Windows 스토어 앱 삭제(시스템 핵심 앱 보호), 시작 프로그램 켜기/끄기,
   Chrome/Edge 브라우저 확장 삭제, 파일 파쇄(무작위 데이터 3회 덮어쓰기),
   winget 프로그램 업데이트 확인, 설치 모니터링 기록 관리
-- 밝은/어두운 테마, 한국어/영어/중국어/일본어, 프로그램 내 업데이트
+- 기본(뉴모피즘) 테마, 한국어/영어/중국어/일본어, 프로그램 내 업데이트
 - NSIS 설치 파일과 포터블 exe 제공 (SHA256SUMS.txt 포함)
 
 ## 속도 설계
@@ -76,13 +88,15 @@ No ads, accounts, or tracking.
 
 GitHub Actions의 `Build Windows app` 워크플로를 실행하거나 `v*` 태그를 푸시하면
 Windows 설치 파일과 포터블 exe를 만들어 릴리스에 올립니다.
-빌드는 캐시 없이 처음부터 진행하고, 끝나면 기존 릴리스의 파일만 새 빌드로 교체합니다.
+빌드는 Rust 캐시를 사용해 빠르게 진행하고, 끝나면 기존 릴리스의 파일만 새 빌드로 교체합니다.
 
 로컬에서 빌드하려면 Rust와 Tauri CLI가 필요하고, 아이콘을 먼저 복원해야 합니다.
 
 ```powershell
 [IO.File]::WriteAllBytes("src-tauri/icons/icon.png", [Convert]::FromBase64String((Get-Content "src-tauri/icons/icon.png.b64" -Raw)))
 tauri icon src-tauri/icons/icon.png
+# 다중 크기 고화질 아이콘 복원 (이 단계를 빼면 tauri icon이 만든 아이콘이 들어갑니다)
+[IO.File]::WriteAllBytes("src-tauri/icons/icon.ico", [Convert]::FromBase64String((Get-Content "src-tauri/icons/icon.ico.b64" -Raw)))
 tauri build
 ```
 

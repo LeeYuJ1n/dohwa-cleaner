@@ -19,3 +19,6 @@ src-tauri/icons/ios/
 node_modules/
 .DS_Store
 *.log
+
+# 디자인 시안 (저장소에 올리지 않음)
+design-mockup/

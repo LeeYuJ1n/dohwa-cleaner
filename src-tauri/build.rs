@@ -1,10 +1,19 @@
 fn main() {
     // 버전은 v0.1.0으로 고정되므로, 업데이트 감지는 빌드 시각으로 비교한다.
     // 빌드할 때마다 시각이 바뀌어 재컴파일이 생기는 것은 감수한다.
-    let epoch = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    // 워크플로가 주입한 빌드 시각을 우선 쓴다. 캐시로 복원돼도 환경변수가
+    // 바뀌면 빌드 스크립트가 다시 실행돼 옛 시각이 박히지 않는다.
+    println!("cargo:rerun-if-env-changed=DOHWA_BUILD_EPOCH");
+    let epoch = std::env::var("DOHWA_BUILD_EPOCH")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+        });
     println!("cargo:rustc-env=DOHWA_BUILD_EPOCH={epoch}");
 
     // 커맨드를 매니페스트에 등록하고 capability에서 허용 목록으로 관리한다.
