@@ -62,14 +62,16 @@ jobs:
               ForEach-Object { Write-Host "  found: $($_.Name)" }
             throw "NSIS installer not found: $installerName"
           }
-          $files = @($installerPath, $portable)
+          $installerAsset = "dohwa-cleaner-$tag-setup.exe"
+          Copy-Item $installerPath $installerAsset
+          $files = @($installerAsset, $portable)
           $lines = foreach ($file in $files) {
             $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
             "$hash  $(Split-Path $file -Leaf)"
           }
           $lines | Set-Content "SHA256SUMS.txt" -Encoding ascii
           "$env:GITHUB_RUN_ID" | Set-Content "build-id.txt" -Encoding ascii
-          $assets = @("SHA256SUMS.txt", $installerPath, $portable, "build-id.txt")
+          $assets = @("SHA256SUMS.txt", $installerAsset, $portable, "build-id.txt")
           $published = $false
           foreach ($attempt in 1..3) {
             gh release view $tag *> $null
@@ -85,7 +87,7 @@ jobs:
           if (-not $published) { throw "Release publish failed after 3 attempts" }
           $assetNames = gh release view $tag --json assets --jq '.assets[].name'
           foreach ($name in $assetNames) {
-            if (($name -like "*-setup.exe" -and $name -ne $installerName) -or
+            if (($name -like "*-setup.exe" -and $name -ne $installerAsset) -or
                 ($name -like "dohwa-cleaner-*-portable.exe" -and $name -ne $portable)) {
               Write-Host "Deleting stale asset: $name"
               gh release delete-asset $tag $name --yes
