@@ -54,7 +54,7 @@ jobs:
           $tag = "v$version"
           $portable = "dohwa-cleaner-$tag-portable.exe"
           Copy-Item "src-tauri/target/release/dohwa-cleaner.exe" $portable
-          $installerName = "CLEANER_${version}_x64-setup.exe"
+          $installerName = "도화가 CLEANER_${version}_x64-setup.exe"
           $installerPath = "src-tauri/target/release/bundle/nsis/$installerName"
           if (-not (Test-Path $installerPath)) {
             Write-Host "Expected installer not found: $installerPath"
