@@ -15,6 +15,12 @@ src-tauri/icons/StoreLogo.png
 src-tauri/icons/android/
 src-tauri/icons/ios/
 
+# 로컬 빌드/배포 산출물 (저장소에 올리지 않음)
+# 필요한 .exe는 저장소에 없으므로 전부 제외한다
+*.exe
+/SHA256SUMS.txt
+/build-id.txt
+
 # misc
 node_modules/
 .DS_Store

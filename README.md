@@ -3,10 +3,12 @@
 프로그램 삭제와 잔여 파일·레지스트리 정리를 한 번에 하는 오픈소스 Windows 정리 도구입니다.
 광고, 계정, 추적이 없습니다. (Windows 10/11 64비트, Rust + Tauri 2, MIT 라이선스)
 
-An open-source Windows uninstaller that removes programs and all of their leftovers
-(services, scheduled tasks, firewall rules included), with force delete, install
+An open-source Windows uninstaller that removes programs together with the
+leftovers it can attribute to them (folders, registry entries, services,
+scheduled tasks, firewall rules, and more), with force delete, install
 monitoring, Store app removal, startup management, browser extension removal,
-file shredding, and winget update checks.
+file shredding, and winget update checks. Traces with no name, publisher, or
+install-path link to the program cannot be identified and may remain.
 No ads, accounts, or tracking.
 
 ## 다운로드
@@ -14,7 +16,7 @@ No ads, accounts, or tracking.
 [릴리스 페이지](https://github.com/LeeYuJ1n/dohwa-cleaner/releases/tag/v0.1.0)에서
 설치 파일 `CLEANER_0.1.0_x64-setup.exe`(약 1MB)이나 포터블
 `dohwa-cleaner-v0.1.0-portable.exe`(약 3MB)를 받을 수 있습니다.
-SHA256SUMS.txt로 무결성을 확인할 수 있어요.
+SHA256SUMS.txt로 파일이 손상되지 않았는지 확인할 수 있어요. (해시 파일도 같은 릴리스에서 받으므로, 변조 방지용 서명은 아닙니다.)
 새 빌드가 나오면 프로그램 안에서 바로 업데이트할 수 있습니다.
 (포터블 exe에서 업데이트하면 설치본이 새로 설치되고, 포터블 파일 자체는
 옛 버전으로 남습니다. 포터블을 계속 쓰려면 릴리스 페이지에서 새 포터블
@@ -57,14 +59,20 @@ SHA256SUMS.txt로 무결성을 확인할 수 있어요.
 - 설치 모니터링 ON/OFF 토글: 켜두면 새 프로그램이 설치될 때 이름·전체 용량·형태·
   설치 경로를 Windows 알림으로 알려주고, 설치 전후 차이를 기록해뒀다가 삭제할 때
   기록된 폴더·레지스트리·시작 프로그램까지 함께 삭제 (도구 메뉴에서 설치 파일을
-  골라 모니터링하며 설치하는 수동 방식도 가능)
+  골라 모니터링하며 설치하는 수동 방식도 가능). 모니터링 기록은 설치 위치와
+  겹치는 폴더를 중심으로 남기므로, 이름·경로 근거가 없는 흔적은 기록되지 않을 수 있습니다
 - 조용한 삭제가 창도 없이 실패하면 일반 삭제 창으로 자동 재시도
-- 삭제·설치 기록 (새로 설치된 프로그램도 기록에 남음), 레지스트리 백업(설정에서 끄기 가능) 폴더 확인
+- 삭제·설치 기록 (새로 설치된 프로그램도 기록에 남음), 레지스트리 백업(설정에서 끄기 가능) 폴더 확인.
+  작업/방화벽 규칙 백업은 내보낸 파일로 남지만 자동 복원 기능은 없고, 백업 폴더는
+  자동으로 정리되지 않으므로 가끔 직접 확인해주세요
 - 도구 메뉴: Windows 스토어 앱 삭제(시스템 핵심 앱 보호), 시작 프로그램 켜기/끄기,
   Chrome/Edge 브라우저 확장 삭제, 파일 파쇄(무작위 데이터 3회 덮어쓰기),
   winget 프로그램 업데이트 확인, 설치 모니터링 기록 관리
 - 기본(뉴모피즘) 테마, 한국어/영어/중국어/일본어, 프로그램 내 업데이트
-- NSIS 설치 파일과 포터블 exe 제공 (SHA256SUMS.txt 포함)
+- NSIS 설치 파일과 포터블 exe 제공 (SHA256SUMS.txt, build-id.txt 포함).
+  업데이트 감지는 버전이 아니라 빌드 ID(build-id.txt)로 비교합니다.
+  업데이트 설치가 실패하면 앱 데이터 폴더의 업데이트 실패 로그에 이유가 남고,
+  릴리스 페이지에서 설치 파일을 직접 받아 다시 설치하면 됩니다
 
 ## 속도 설계
 
@@ -86,11 +94,14 @@ SHA256SUMS.txt로 무결성을 확인할 수 있어요.
 
 ## 빌드
 
-GitHub Actions의 `Build Windows app` 워크플로를 실행하거나 `v*` 태그를 푸시하면
-Windows 설치 파일과 포터블 exe를 만들어 릴리스에 올립니다.
-빌드는 Rust 캐시를 사용해 빠르게 진행하고, 끝나면 기존 릴리스의 파일만 새 빌드로 교체합니다.
+GitHub Actions의 `Build Windows app` 워크플로를 수동 실행하면
+Windows 설치 파일과 포터블 exe를 만들어 기존 v0.1.0 릴리스의 파일만 새 빌드로 교체합니다.
+(태그 푸시로는 빌드되지 않습니다. 옛 코드가 새 빌드처럼 배포되는 것을 막기 위해서입니다.)
+빌드는 Rust 캐시를 사용해 빠르게 진행합니다.
 
-로컬에서 빌드하려면 Rust와 Tauri CLI가 필요하고, 아이콘을 먼저 복원해야 합니다.
+로컬에서 빌드하려면 Rust, Node.js/npm, Tauri CLI(`npm install -g @tauri-apps/cli@2.8.4`)가
+필요하고, 아이콘을 먼저 복원해야 합니다. 로컬 빌드는 Cargo.lock을 생성하는데,
+저장소에는 포함하지 않습니다.
 
 ```powershell
 [IO.File]::WriteAllBytes("src-tauri/icons/icon.png", [Convert]::FromBase64String((Get-Content "src-tauri/icons/icon.png.b64" -Raw)))

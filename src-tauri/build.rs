@@ -1,8 +1,17 @@
 fn main() {
-    // 버전은 v0.1.0으로 고정되므로, 업데이트 감지는 빌드 시각으로 비교한다.
-    // 빌드할 때마다 시각이 바뀌어 재컴파일이 생기는 것은 감수한다.
-    // 워크플로가 주입한 빌드 시각을 우선 쓴다. 캐시로 복원돼도 환경변수가
-    // 바뀌면 빌드 스크립트가 다시 실행돼 옛 시각이 박히지 않는다.
+    // 버전은 v0.1.0으로 고정되므로, 업데이트 감지는 단조 증가하는 빌드 ID
+    // (GitHub Actions 실행 ID)로 비교한다. 워크플로가 DOHWA_BUILD_ID로
+    // 주입하고 같은 값을 릴리스 자산 build-id.txt로 올린다.
+    // 캐시로 복원돼도 환경변수가 바뀌면 빌드 스크립트가 다시 실행돼
+    // 옛 ID가 박히지 않는다. 로컬 빌드는 ID가 0이다.
+    println!("cargo:rerun-if-env-changed=DOHWA_BUILD_ID");
+    let build_id = std::env::var("DOHWA_BUILD_ID")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    println!("cargo:rustc-env=DOHWA_BUILD_ID={build_id}");
+
+    // 빌드 시각은 표시/폴백용으로 함께 박는다.
     println!("cargo:rerun-if-env-changed=DOHWA_BUILD_EPOCH");
     let epoch = std::env::var("DOHWA_BUILD_EPOCH")
         .ok()
@@ -24,6 +33,7 @@ fn main() {
                 "list_programs",
                 "uninstall_program",
                 "scan_leftovers",
+                "cancel_scan_leftovers",
                 "delete_leftovers",
                 "create_restore_point",
                 "add_history",

@@ -23,43 +23,208 @@ const RELEASE_PAGE_PREFIX: &str = "https://github.com/LeeYuJ1n/dohwa-cleaner/";
 // 공통 헬퍼 (뒤 구간에서도 사용)
 // ---------------------------------------------------------------------------
 
-/// Windows 설치 루트(%SystemRoot%, 없으면 C:\Windows)를 반환한다.
-#[allow(dead_code)]
-fn windows_root() -> PathBuf {
-    for var in ["SystemRoot", "windir"] {
-        if let Some(value) = std::env::var_os(var) {
-            if !value.is_empty() {
-                return PathBuf::from(value);
-            }
+/// SHGetKnownFolderPath용 GUID.
+#[cfg(windows)]
+#[repr(C)]
+struct KnownFolderGuid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+#[cfg(windows)]
+const fn known_guid(
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+) -> KnownFolderGuid {
+    KnownFolderGuid {
+        data1,
+        data2,
+        data3,
+        data4,
+    }
+}
+
+/// SHGetKnownFolderPath로 알려진 폴더 경로를 얻는다.
+/// 환경변수 폴백은 쓰지 않는다 (환경변수는 호출자가 바꿀 수 있다).
+#[cfg(windows)]
+fn known_folder_path(guid: &KnownFolderGuid) -> Option<PathBuf> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStringExt;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHGetKnownFolderPath(
+            rfid: *const KnownFolderGuid,
+            dw_flags: u32,
+            h_token: *mut c_void,
+            ppsz_path: *mut *mut u16,
+        ) -> i32;
+    }
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoTaskMemFree(pv: *mut c_void);
+    }
+    let mut raw: *mut u16 = std::ptr::null_mut();
+    let hr = unsafe {
+        SHGetKnownFolderPath(guid, 0, std::ptr::null_mut(), &mut raw)
+    };
+    if hr < 0 || raw.is_null() {
+        return None;
+    }
+    let mut len = 0usize;
+    while unsafe { *raw.add(len) } != 0 {
+        len += 1;
+        if len > 32768 {
+            break;
         }
     }
-    PathBuf::from(r"C:\Windows")
+    let wide = unsafe { std::slice::from_raw_parts(raw, len) };
+    let path = PathBuf::from(std::ffi::OsString::from_wide(wide));
+    unsafe { CoTaskMemFree(raw as *mut c_void) };
+    if path.as_os_str().is_empty() {
+        None
+    } else {
+        Some(path)
+    }
+}
+
+#[cfg(not(windows))]
+fn known_folder_path(_guid: &()) -> Option<PathBuf> {
+    None
+}
+
+/// 환경변수 이름에 대응하는 시스템 폴더를 알려진 폴더 API로 얻는다.
+/// TEMP/TMP는 GetTempPathW, OneDrive류만 사용자 설정이라 환경변수를 쓴다.
+fn known_folder_for_env(var: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let guid = match var.to_lowercase().as_str() {
+            // FOLDERID_ProgramFiles / ProgramFilesX86 / ProgramFilesX64
+            "programfiles" => {
+                known_guid(0x905e63b6, 0xc1bf, 0x494e, [0xb2, 0x9c, 0x65, 0xb7, 0x32, 0xd3, 0xd2, 0x1a])
+            }
+            "programfiles(x86)" => {
+                known_guid(0x7c5a40ef, 0xa0fb, 0x4bfc, [0x87, 0x4a, 0xc0, 0xf2, 0xe0, 0xb9, 0xfa, 0x8e])
+            }
+            "programw6432" => {
+                known_guid(0x6d809377, 0x6af0, 0x444b, [0x89, 0x57, 0xa3, 0x77, 0x3f, 0x02, 0x20, 0x0e])
+            }
+            // FOLDERID_ProgramData
+            "programdata" | "allusersprofile" => {
+                known_guid(0x62ab5d82, 0xfdc1, 0x4dc3, [0xa9, 0xdd, 0x07, 0x0d, 0x1d, 0x49, 0x5d, 0x97])
+            }
+            // FOLDERID_Profile / Public
+            "userprofile" => {
+                known_guid(0x5e6c858f, 0x0e22, 0x4760, [0x9a, 0xfe, 0xea, 0x33, 0x17, 0xb6, 0x71, 0x73])
+            }
+            "public" => {
+                known_guid(0xdfdf76a2, 0xc82a, 0x4d63, [0x90, 0x6a, 0x56, 0x44, 0xac, 0x45, 0x73, 0x85])
+            }
+            // FOLDERID_LocalAppData / RoamingAppData / LocalAppDataLow
+            "localappdata" => {
+                known_guid(0xf1b32785, 0x6fba, 0x4fcf, [0x9d, 0x55, 0x7b, 0x8e, 0x7f, 0x15, 0x70, 0x91])
+            }
+            "appdata" => {
+                known_guid(0x3eb685db, 0x65f9, 0x4cf6, [0xa0, 0x3a, 0xe3, 0xef, 0x65, 0x72, 0x9f, 0x3d])
+            }
+            "localappdatalow" => {
+                known_guid(0xa520a1a4, 0x1780, 0x4ff6, [0xbd, 0x18, 0x16, 0x73, 0x43, 0xc5, 0xaf, 0x16])
+            }
+            _ => return None,
+        };
+        known_folder_path(&guid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = var;
+        None
+    }
+}
+
+/// GetWindowsDirectoryW / GetSystemDirectoryW 공통 호출.
+#[cfg(windows)]
+fn windows_directory(system: bool) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetWindowsDirectoryW(buffer: *mut u16, size: u32) -> u32;
+        fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
+    }
+    let mut buffer = vec![0u16; 32768];
+    let len = unsafe {
+        if system {
+            GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32)
+        } else {
+            GetWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32)
+        }
+    } as usize;
+    if len == 0 || len >= buffer.len() {
+        return None;
+    }
+    buffer.truncate(len);
+    let path = PathBuf::from(std::ffi::OsString::from_wide(&buffer));
+    if path.as_os_str().is_empty() {
+        None
+    } else {
+        Some(path)
+    }
+}
+
+/// Windows 설치 루트. GetWindowsDirectoryW로만 얻고 환경변수/C:\Windows
+/// 폴백은 쓰지 않는다. 실패하면 존재하지 않는 절대 경로를 돌려줘
+/// 시스템 실행 파일 실행이 실패하게 한다(fail-closed).
+#[allow(dead_code)]
+fn windows_root() -> PathBuf {
+    #[cfg(windows)]
+    {
+        windows_directory(false)
+            .unwrap_or_else(|| PathBuf::from(r"\__dohwa_windows_unavailable__"))
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(r"C:\Windows")
+    }
+}
+
+/// System32(32비트 프로세스면 SysWOW64) 폴더. GetSystemDirectoryW 사용.
+#[allow(dead_code)]
+fn system_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        windows_directory(true)
+            .unwrap_or_else(|| windows_root().join("System32"))
+    }
+    #[cfg(not(windows))]
+    {
+        windows_root().join("System32")
+    }
 }
 
 /// 시스템 실행 파일의 절대 경로를 반환한다. PATH/현재 폴더 탐색에 의존하지 않는다.
 /// - "powershell"/"powershell.exe" → System32\WindowsPowerShell\v1.0\powershell.exe
 /// - "curl"/"curl.exe" → System32\curl.exe
-/// - "explorer"/"explorer.exe" → %SystemRoot%\explorer.exe
+/// - "explorer"/"explorer.exe" → Windows 폴더\explorer.exe
 /// - 그 외 이름 → System32\<파일명> (경로 구분자가 섞여 있으면 파일명만 취한다)
 #[allow(dead_code)]
 fn system32_exe(name: &str) -> PathBuf {
-    let root = windows_root();
     let lower = name.trim().to_lowercase();
     match lower.as_str() {
-        "powershell" | "powershell.exe" => root
-            .join("System32")
+        "powershell" | "powershell.exe" => system_dir()
             .join("WindowsPowerShell")
             .join("v1.0")
             .join("powershell.exe"),
-        "curl" | "curl.exe" => root.join("System32").join("curl.exe"),
-        "explorer" | "explorer.exe" => root.join("explorer.exe"),
+        "curl" | "curl.exe" => system_dir().join("curl.exe"),
+        "explorer" | "explorer.exe" => windows_root().join("explorer.exe"),
         _ => {
             let file_name = Path::new(name.trim())
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| name.trim().to_string());
-            root.join("System32").join(file_name)
+            system_dir().join(file_name)
         }
     }
 }
@@ -82,10 +247,133 @@ fn explorer_exe() -> PathBuf {
     system32_exe("explorer.exe")
 }
 
+/// PowerShell 스크립트 앞에 UTF-8 출력 강제를 붙인다.
+/// 이미 붙어 있으면 중복하지 않는다.
+fn wrap_powershell_script(script: &str) -> String {
+    const PREFIX: &str =
+        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; ";
+    if script.contains("[Console]::OutputEncoding") {
+        script.to_string()
+    } else {
+        format!("{PREFIX}{script}")
+    }
+}
+
+/// 콘솔 출력 바이트를 문자열로 디코딩한다.
+/// - UTF-8 BOM/UTF-16 BOM은 그 인코딩으로 읽는다.
+/// - 엄격한 UTF-8로 유효하면 UTF-8로 읽는다(PowerShell/winget 출력 보호).
+/// - 아니면 OEM 코드페이지(GetOEMCP + MultiByteToWideChar)로 읽는다
+///   (netsh/schtasks/pnputil/sc 등 한국어 Windows 콘솔 출력).
+fn decode_console_output(bytes: &[u8]) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(rest).to_string();
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetOEMCP() -> u32;
+            fn MultiByteToWideChar(
+                code_page: u32,
+                flags: u32,
+                multi_byte_str: *const u8,
+                multi_byte_len: i32,
+                wide_char_str: *mut u16,
+                wide_char_len: i32,
+            ) -> i32;
+        }
+        let code_page = unsafe { GetOEMCP() };
+        if code_page != 0 && code_page != 65001 && !bytes.is_empty() {
+            let needed = unsafe {
+                MultiByteToWideChar(
+                    code_page,
+                    0,
+                    bytes.as_ptr(),
+                    bytes.len() as i32,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if needed > 0 {
+                let mut wide = vec![0u16; needed as usize];
+                let written = unsafe {
+                    MultiByteToWideChar(
+                        code_page,
+                        0,
+                        bytes.as_ptr(),
+                        bytes.len() as i32,
+                        wide.as_mut_ptr(),
+                        needed,
+                    )
+                };
+                if written > 0 {
+                    wide.truncate(written as usize);
+                    return String::from_utf16_lossy(&wide);
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(bytes).to_string()
+}
+
+/// 프로세스 트리를 종료한다 (taskkill /T /F). 자기 자신/시스템 PID는 거부.
+/// 승격된 자식은 권한이 모자라 못 죽일 수 있어 best-effort다.
+fn kill_process_tree(pid: u32) {
+    if pid <= 4 || pid == std::process::id() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let spawned = std::process::Command::new(system32_exe("taskkill.exe"))
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+        if let Ok(mut child) = spawned {
+            let deadline =
+                std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) => {
+                        if std::time::Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+    }
+}
+
 /// 명령을 실행하고 stdout/stderr를 각각 최대 4MB까지 수집한다(초과분은 버리되
 /// 파이프는 계속 비워 자식이 막히지 않게 한다).
-/// 반환: (성공 여부, 종료 코드, stdout, stderr). 출력은 UTF-8 lossy 변환.
-/// `timeout_secs`가 0이면 타임아웃 없음, 그 외에는 초과 시 자식을 kill하고 Err.
+/// 반환: (성공 여부, 종료 코드, stdout, stderr). 출력은 UTF-8 우선,
+/// 아니면 OEM 코드페이지로 디코딩한다(decode_console_output).
+/// `timeout_secs`가 0이면 타임아웃 없음, 그 외에는 초과 시 프로세스
+/// 트리를 종료하고 Err.
 /// Windows에서는 콘솔 창을 숨긴다(CREATE_NO_WINDOW). 창이 보여야 하는
 /// 제거 프로그램처럼 보이는 실행에는 이 헬퍼를 쓰지 말 것.
 #[allow(dead_code)]
@@ -143,7 +431,7 @@ fn run_command_timeout(
         let bytes = rx
             .recv_timeout(std::time::Duration::from_millis(500))
             .unwrap_or_default();
-        String::from_utf8_lossy(&bytes).to_string()
+        decode_console_output(&bytes)
     };
 
     let deadline = if timeout_secs == 0 {
@@ -157,6 +445,7 @@ fn run_command_timeout(
             Ok(None) => {
                 if let Some(deadline) = deadline {
                     if std::time::Instant::now() >= deadline {
+                        kill_process_tree(child.id());
                         let _ = child.kill();
                         let _ = child.wait();
                         let _ = collect(stdout_rx);
@@ -220,17 +509,107 @@ fn random_token() -> String {
     sha256_hex(seed.as_bytes())[..32].to_string()
 }
 
-/// 같은 폴더에 난수 이름 임시 파일로 쓰고 sync한 뒤 rename으로 교체한다.
+/// 기록 JSON 파일 크기 상한. 이보다 크면 손상/비정상으로 보고 읽지 않는다.
+const MAX_RECORD_JSON_BYTES: u64 = 32 * 1024 * 1024;
+
+/// 기존 파일의 DACL을 임시 파일에 복사한다 (교체 시 명시적 ACL 보존).
+/// 소유자/그룹/SACL은 복사하지 않는다(권한이 필요하고 기록 파일에는
+/// 보통 상속 ACL만 있어 같은 폴더 임시 파일이 이미 같은 ACL을 받는다).
+/// DACL을 읽거나 적용하지 못하면 원본을 건드리지 않고 실패한다.
+#[cfg(windows)]
+fn copy_file_dacl(from: &Path, to: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn GetFileSecurityW(
+            file_name: *const u16,
+            requested_information: u32,
+            security_descriptor: *mut std::ffi::c_void,
+            length: u32,
+            length_needed: *mut u32,
+        ) -> i32;
+        fn SetFileSecurityW(
+            file_name: *const u16,
+            security_information: u32,
+            security_descriptor: *const std::ffi::c_void,
+        ) -> i32;
+    }
+    const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
+    let wide = |p: &Path| -> Vec<u16> {
+        p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+    };
+    let from_wide = wide(from);
+    let mut needed: u32 = 0;
+    let ok = unsafe {
+        GetFileSecurityW(
+            from_wide.as_ptr(),
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            0,
+            &mut needed,
+        )
+    };
+    if ok == 0 && needed == 0 {
+        return Err(format!(
+            "기존 파일 권한을 확인하지 못해 저장하지 않았어요: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    if needed == 0 || needed > 1024 * 1024 {
+        return Err("기존 파일 권한 정보가 비정상이라 저장하지 않았어요.".into());
+    }
+    // SECURITY_DESCRIPTOR 정렬을 위해 u32 버퍼를 쓴다.
+    let mut buffer = vec![0u32; (needed as usize).div_ceil(4)];
+    let ok = unsafe {
+        GetFileSecurityW(
+            from_wide.as_ptr(),
+            DACL_SECURITY_INFORMATION,
+            buffer.as_mut_ptr() as *mut std::ffi::c_void,
+            needed,
+            &mut needed,
+        )
+    };
+    if ok == 0 {
+        return Err(format!(
+            "기존 파일 권한을 읽지 못해 저장하지 않았어요: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let to_wide = wide(to);
+    let ok = unsafe {
+        SetFileSecurityW(
+            to_wide.as_ptr(),
+            DACL_SECURITY_INFORMATION,
+            buffer.as_ptr() as *const std::ffi::c_void,
+        )
+    };
+    if ok == 0 {
+        return Err(format!(
+            "파일 권한을 보존하지 못해 저장하지 않았어요: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn copy_file_dacl(_from: &Path, _to: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// 같은 폴더에 짧은 난수 이름 임시 파일로 쓰고 sync한 뒤 rename으로 교체한다.
+/// (원본 파일명을 임시 이름에 넣지 않아 긴 파일명에서도 MAX_PATH를 덜 넘는다.)
 /// 부모 폴더가 없으면 만든다. Windows에서는 MoveFileExW(REPLACE_EXISTING)로
-/// 기존 파일을 원자적으로 교체한다.
+/// 기존 파일을 원자적으로 교체하고, 기존 파일 DACL을 임시 파일에 먼저 복사한다.
 #[allow(dead_code)]
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .filter(|n| !n.is_empty())
-        .ok_or_else(|| "저장할 파일 이름을 확인하지 못했어요.".to_string())?;
+    if bytes.len() as u64 > MAX_RECORD_JSON_BYTES {
+        return Err("저장할 내용이 너무 커서 저장하지 않았어요.".into());
+    }
+    if path.file_name().map(|n| n.is_empty()).unwrap_or(true) {
+        return Err("저장할 파일 이름을 확인하지 못했어요.".into());
+    }
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
         _ => PathBuf::from("."),
@@ -238,17 +617,37 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::create_dir_all(&parent)
         .map_err(|e| format!("폴더 생성 실패 ({}): {e}", parent.display()))?;
 
-    let tmp_path = parent.join(format!(".{file_name}.tmp-{}", random_token()));
-    let write_result = (|| -> Result<(), String> {
-        let mut file = std::fs::OpenOptions::new()
+    // 충돌 시 짧은 이름으로 몇 번 재시도한다.
+    let mut tmp_path = parent.join(format!(".tmp-{}", &random_token()[..16]));
+    let mut file = None;
+    for _ in 0..8 {
+        match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&tmp_path)
-            .map_err(|e| format!("임시 파일 생성 실패: {e}"))?;
+        {
+            Ok(opened) => {
+                file = Some(opened);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                tmp_path = parent.join(format!(".tmp-{}", &random_token()[..16]));
+            }
+            Err(e) => return Err(format!("임시 파일 생성 실패: {e}")),
+        }
+    }
+    let Some(mut file) = file else {
+        return Err("임시 파일 이름을 만들지 못했어요.".into());
+    };
+    let write_result = (|| -> Result<(), String> {
         file.write_all(bytes)
             .map_err(|e| format!("파일 쓰기 실패: {e}"))?;
         file.sync_all()
             .map_err(|e| format!("파일 동기화 실패: {e}"))?;
+        drop(file);
+        if path.is_file() {
+            copy_file_dacl(path, &tmp_path)?;
+        }
         Ok(())
     })();
     if let Err(e) = write_result {
@@ -305,6 +704,25 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 fn read_json_file_or_quarantine<T: serde::de::DeserializeOwned>(
     path: &Path,
 ) -> Result<Option<T>, String> {
+    // 크기 상한을 먼저 확인해 거대한 파일로 메모리를 채우지 않는다.
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.len() > MAX_RECORD_JSON_BYTES => {
+            let file_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "data.json".to_string());
+            let quarantined =
+                path.with_file_name(format!("{file_name}.corrupt-{}", &random_token()[..16]));
+            let _ = std::fs::rename(path, &quarantined);
+            return Err(format!(
+                "기록 파일이 너무 커서 읽지 않았어요: {}",
+                path.display()
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => {}
+    }
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -319,7 +737,7 @@ fn read_json_file_or_quarantine<T: serde::de::DeserializeOwned>(
                 .unwrap_or_else(|| "data.json".to_string());
             let quarantined = path.with_file_name(format!(
                 "{file_name}.corrupt-{}",
-                random_token()
+                &random_token()[..16]
             ));
             match std::fs::rename(path, &quarantined) {
                 Ok(()) => Err(format!(
@@ -425,7 +843,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// 경로 비교용 정규화: 슬래시 통일, 소문자화, verbatim 접두사 제거,
-/// 중복 구분자와 끝 구분자 정리. `\\?\UNC\서버\공유`는 `\\서버\공유`가 된다.
+/// 중복 구분자/끝 구분자 정리, `.`/`..` 어휘적 해소.
+/// `\\?\UNC\서버\공유`는 `\\서버\공유`가 된다. 절대 경로에서는 루트/공유
+/// 위로 올라가는 `..`를 버리고, 상대 경로에서는 앞쪽 `..`를 유지한다.
 #[allow(dead_code)]
 fn normalize_path_for_compare(path: &Path) -> String {
     let raw = path.to_string_lossy().replace('/', "\\").to_lowercase();
@@ -436,40 +856,141 @@ fn normalize_path_for_compare(path: &Path) -> String {
     } else {
         raw
     };
-    let is_unc = raw.starts_with(r"\\");
-    let mut out = String::with_capacity(raw.len());
-    let mut prev_backslash = false;
-    for c in raw.chars() {
-        if c == '\\' {
-            if prev_backslash && !(is_unc && out.len() < 2) {
-                continue;
-            }
-            prev_backslash = true;
+    // 접두사 종류 판정: UNC / 드라이브 절대(c:\) / 드라이브 상대(c:) /
+    // 루트 상대(\) / 상대
+    let bytes = raw.as_bytes();
+    let (prefix, rest, absolute) = if raw.starts_with(r"\\") {
+        // UNC: \\서버\공유까지가 접두사
+        let mut parts = raw[2..].splitn(3, '\\');
+        let server = parts.next().unwrap_or_default();
+        let share = parts.next().unwrap_or_default();
+        let rest = parts.next().unwrap_or_default();
+        (format!(r"\\{server}\{share}"), rest.to_string(), true)
+    } else if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        if bytes.len() >= 3 && bytes[2] == b'\\' {
+            (raw[..3].to_string(), raw[3..].to_string(), true)
         } else {
-            prev_backslash = false;
+            (raw[..2].to_string(), raw[2..].to_string(), false)
         }
-        out.push(c);
+    } else if raw.starts_with('\\') {
+        ("\\".to_string(), raw[1..].to_string(), true)
+    } else {
+        (String::new(), raw.clone(), false)
+    };
+    let mut components: Vec<&str> = Vec::new();
+    for part in rest.split('\\') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if components.last().map(|c| *c != "..").unwrap_or(false) {
+                    components.pop();
+                } else if !absolute {
+                    components.push("..");
+                }
+            }
+            other => components.push(other),
+        }
     }
-    while out.len() > 1 && out.ends_with('\\') {
+    let mut out = prefix;
+    for component in components {
+        if !out.is_empty() && !out.ends_with('\\') {
+            out.push('\\');
+        }
+        out.push_str(component);
+    }
+    while out.len() > 1 && out.ends_with('\\') && !out.ends_with(r":\") {
         out.pop();
     }
     out
 }
 
-/// child가 parent와 같거나 parent 아래인지 경계까지 검사한다.
-/// 대소문자와 슬래시 방향은 무시한다. (`C:\App2`는 `C:\App` 아래가 아니다)
+/// Windows 절대 경로인지 검사한다. 드라이브 절대(`C:\...`)와 UNC
+/// (`\\서버\공유\...`)만 허용하고 상대/드라이브 상대(`C:foo`)/
+/// 루트 상대(`\foo`)는 거부한다.
 #[allow(dead_code)]
-fn path_is_within(child: &Path, parent: &Path) -> bool {
-    let child_norm = normalize_path_for_compare(child);
-    let parent_norm = normalize_path_for_compare(parent);
+fn is_absolute_windows_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy().replace('/', "\\");
+    let lower = raw.to_lowercase();
+    if let Some(rest) = lower.strip_prefix(r"\\?\unc\") {
+        let mut parts = rest.split('\\').filter(|p| !p.is_empty());
+        return parts.next().is_some() && parts.next().is_some();
+    }
+    if lower.starts_with(r"\\?\") || lower.starts_with(r"\\.\") {
+        // verbatim 로컬 경로는 드라이브 절대 형태일 때만
+        let rest = &raw[4..];
+        let b = rest.as_bytes();
+        return b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && b[2] == b'\\';
+    }
+    if raw.starts_with(r"\\") {
+        let mut parts = raw[2..].split('\\').filter(|p| !p.is_empty());
+        return parts.next().is_some() && parts.next().is_some();
+    }
+    let b = raw.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
+}
+
+/// 존재하는 로컬 경로를 canonicalize해 비교용 문자열로 만든다.
+/// UNC/장치 경로와 없는 경로는 None (네트워크 접근/추측 방지).
+fn canonical_compare_string(path: &Path) -> Option<String> {
+    if is_unc_path(path) || is_device_path(path) {
+        return None;
+    }
+    if !is_absolute_windows_path(path) {
+        return None;
+    }
+    let canonical = std::fs::canonicalize(path).ok()?;
+    if is_unc_path(&canonical) {
+        return None;
+    }
+    Some(normalize_path_for_compare(&canonical))
+}
+
+fn compare_strings_within(child_norm: &str, parent_norm: &str) -> bool {
     if child_norm.is_empty() || parent_norm.is_empty() {
         return false;
     }
-    child_norm == parent_norm
-        || child_norm
-            .strip_prefix(&parent_norm)
-            .map(|rest| rest.starts_with('\\'))
-            .unwrap_or(false)
+    if child_norm == parent_norm {
+        return true;
+    }
+    // 드라이브 루트(c:\)나 UNC 공유 루트 아래는 구분자 없이 이어진다.
+    let parent_trimmed = parent_norm.trim_end_matches('\\');
+    child_norm
+        .strip_prefix(parent_trimmed)
+        .map(|rest| rest.starts_with('\\'))
+        .unwrap_or(false)
+}
+
+/// child가 parent와 같거나 parent 아래인지 경계까지 검사한다.
+/// 대소문자와 슬래시 방향은 무시하고 `./..`를 해소한다. 둘 다 존재하는
+/// 로컬 경로면 canonicalize 결과로 비교해 정션/심볼릭 링크가 밖을
+/// 가리키는 경우를 걸러낸다. (`C:\App2`는 `C:\App` 아래가 아니다)
+#[allow(dead_code)]
+fn path_is_within(child: &Path, parent: &Path) -> bool {
+    if let (Some(child_canonical), Some(parent_canonical)) = (
+        canonical_compare_string(child),
+        canonical_compare_string(parent),
+    ) {
+        return compare_strings_within(&child_canonical, &parent_canonical);
+    }
+    compare_strings_within(
+        &normalize_path_for_compare(child),
+        &normalize_path_for_compare(parent),
+    )
+}
+
+/// 두 경로가 같은 위치인지 비교한다 (canonicalize 가능하면 그 결과로).
+#[allow(dead_code)]
+fn paths_equal_for_compare(a: &Path, b: &Path) -> bool {
+    if let (Some(a_canonical), Some(b_canonical)) = (
+        canonical_compare_string(a),
+        canonical_compare_string(b),
+    ) {
+        return a_canonical == b_canonical;
+    }
+    normalize_path_for_compare(a) == normalize_path_for_compare(b)
 }
 
 /// UNC 경로(`\\서버\공유`, `//서버/공유`, `\\?\UNC\...`)인지 검사한다.
@@ -585,26 +1106,37 @@ struct Program {
     is_msi: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 struct UninstallResult {
     success: bool,
     exit_code: Option<i32>,
     reboot_required: bool,
     /// 제거 프로그램 종료 후에도 Uninstall 키가 남아 있는지
     still_registered: bool,
+    /// 제거가 아직 진행 중일 수 있음 (NSIS 자식 프로세스 등)
+    #[serde(default)]
+    in_progress: bool,
+    /// 종료는 했지만 삭제 완료를 확인하지 못함
+    #[serde(default)]
+    unconfirmed: bool,
     message: String,
 }
 
 /// 잔여 항목 검사 요청 (삭제한 프로그램 정보).
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct LeftoverQuery {
     id: Option<String>,
     name: String,
     publisher: String,
     install_location: String,
+    /// 레지스트리 재조회로 채우는 내부 근거 (프론트는 보내지 않아도 됨)
+    #[serde(default)]
+    uninstall_string: String,
+    #[serde(default)]
+    display_icon: String,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, Default)]
 struct Leftover {
     /// folder | file | shortcut | registry | regvalue | startup | service |
     /// task | firewall | envpath | driver
@@ -618,18 +1150,44 @@ struct Leftover {
     confidence: String,
     reason: String,
     size_kb: Option<u64>,
+    /// 삭제 시점 소유권 재검증용 프로그램 근거. 프론트는 삭제 요청에
+    /// 이 필드들을 그대로 실어 보내야 한다(DeleteItem과 같은 이름).
+    #[serde(default)]
+    program_id: Option<String>,
+    #[serde(default)]
+    program_name: Option<String>,
+    #[serde(default)]
+    publisher: Option<String>,
+    #[serde(default)]
+    install_location: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
 struct DeleteItem {
     kind: String,
     path: String,
+    /// 소유권 재검증 근거 (옛 프론트 호환을 위해 전부 선택 필드).
+    /// 방화벽/드라이버/서비스/작업 삭제는 이 근거가 없으면 거부될 수 있다.
+    #[serde(default)]
+    program_id: Option<String>,
+    #[serde(default)]
+    program_name: Option<String>,
+    #[serde(default)]
+    publisher: Option<String>,
+    #[serde(default)]
+    install_location: Option<String>,
+    #[serde(default)]
+    confidence: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
 struct DeleteFailure {
     path: String,
     error: String,
+    /// 실패한 항목 종류 (같은 경로가 종류만 다르게 있을 때 짝짓기용).
+    /// 옛 헬퍼 결과에는 없을 수 있어 기본값은 빈 문자열이다.
+    #[serde(default)]
+    kind: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -642,10 +1200,19 @@ struct DeleteResult {
     backup_dir: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 struct RestorePointResult {
     success: bool,
     message: String,
+    /// created | skipped | needs_admin | disabled | failed | unsupported
+    #[serde(default)]
+    status: String,
+    /// 관리자 권한이 없어 실패했는지 (승격 재시도 판단용)
+    #[serde(default)]
+    needs_admin: bool,
+    /// 최근 복원 지점이 있어 건너뛰었는지
+    #[serde(default)]
+    skipped: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -682,6 +1249,13 @@ struct UpdateInfo {
     /// 설치 파일 자산 이름 (해시 대조용, 프론트로 보내지 않음)
     #[serde(skip)]
     setup_file_name: Option<String>,
+    /// 설치 파일 자산 크기 (다운로드 상한 대조용, 프론트로 보내지 않음)
+    #[serde(skip)]
+    setup_size: Option<u64>,
+    /// 지난 업데이트 설치 실패 고지 (없으면 None). 프론트는 이 값을
+    /// 사용자에게 보여줘야 한다. 옛 프론트는 모르는 필드를 무시한다.
+    #[serde(default)]
+    failure_notice: Option<String>,
 }
 
 #[tauri::command]
@@ -705,6 +1279,31 @@ fn now_secs() -> u64 {
 fn build_epoch() -> u64 {
     env!("DOHWA_BUILD_EPOCH").parse().unwrap_or(0)
 }
+
+/// 이 빌드의 숫자 ID (워크플로가 DOHWA_BUILD_ID로 주입, 없으면 0).
+/// 릴리스 자산 build-id.txt의 숫자와 비교해 업데이트를 감지한다.
+fn build_id() -> u64 {
+    env!("DOHWA_BUILD_ID").parse().unwrap_or(0)
+}
+
+/// 업데이트 설치 파일 자산 이름인지 검사한다.
+/// `-setup.exe` 외에도 setup/installer가 들어간 exe를 허용하되
+/// 포터블/제거 프로그램은 제외한다.
+fn is_setup_asset_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.ends_with(".exe")
+        && !lower.contains("portable")
+        && !lower.contains("uninstall")
+        && !lower.contains("unins")
+        && (lower.contains("setup")
+            || lower.contains("installer")
+            || lower.starts_with("dohwa-cleaner"))
+        && validate_single_path_component(name).is_ok()
+}
+
+/// 업데이트 다운로드 크기 상한 (설치 파일 100MB, 검증 파일 1MB).
+const MAX_UPDATE_INSTALLER_BYTES: u64 = 100 * 1024 * 1024;
+const MAX_UPDATE_META_BYTES: u64 = 1024 * 1024;
 
 /// 그레고리력 날짜를 1970-01-01 기준 일수로 바꾼다 (Howard Hinnant 알고리즘).
 fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
@@ -736,29 +1335,64 @@ fn parse_iso8601_epoch(s: &str) -> Option<u64> {
     let hour = num(11, 13)?;
     let minute = num(14, 16)?;
     let second = num(17, 19)?;
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 60
+    if !valid_calendar_date(year, month, day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=60).contains(&second)
+    {
+        return None;
+    }
+    // 숫자 자리에는 숫자만 있어야 한다 (parse가 부호를 허용하는 것 차단).
+    if ![0usize, 5, 8, 11, 14, 17]
+        .iter()
+        .all(|&i| bytes[i].is_ascii_digit() && bytes[i + 1].is_ascii_digit())
+        || !bytes[..4].iter().all(|b| b.is_ascii_digit())
     {
         return None;
     }
     let mut epoch =
         days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second;
 
-    // 시간대 오프셋(+09:00 등)이 있으면 UTC로 되돌린다. Z는 그대로.
-    let rest = &s[19..];
-    if let Some(pos) = rest.find(['+', '-']) {
-        let offset = &rest[pos..];
-        let sign: i64 = if offset.starts_with('+') { 1 } else { -1 };
-        let digits: String = offset[1..].chars().filter(|c| c.is_ascii_digit()).collect();
-        if digits.len() >= 4 {
-            let oh: i64 = digits[0..2].parse().ok()?;
-            let om: i64 = digits[2..4].parse().ok()?;
-            epoch -= sign * (oh * 3600 + om * 60);
+    // 소수 초(.123)는 건너뛰고, 시간대는 Z 또는 ±HH:MM/±HHMM만 허용한다.
+    // 그 외 꼬리가 붙으면 해석하지 않는다.
+    let mut rest = &s[19..];
+    if let Some(frac) = rest.strip_prefix('.') {
+        let digits = frac.chars().take_while(|c| c.is_ascii_digit()).count();
+        if digits == 0 {
+            return None;
         }
+        rest = &frac[digits..];
     }
+    if rest.is_empty() || rest == "Z" || rest == "z" {
+        return u64::try_from(epoch).ok();
+    }
+    let sign: i64 = match rest.as_bytes().first() {
+        Some(b'+') => 1,
+        Some(b'-') => -1,
+        _ => return None,
+    };
+    let offset = &rest[1..];
+    if !offset.is_ascii() {
+        return None;
+    }
+    let digits: String = if offset.len() == 5 && offset.as_bytes()[2] == b':' {
+        format!("{}{}", &offset[..2], &offset[3..])
+    } else if offset.len() == 4 {
+        offset.to_string()
+    } else if offset.len() == 2 {
+        format!("{offset}00")
+    } else {
+        return None;
+    };
+    if !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let oh: i64 = digits[0..2].parse().ok()?;
+    let om: i64 = digits[2..4].parse().ok()?;
+    if oh > 14 || om > 59 || (oh == 14 && om != 0) {
+        return None;
+    }
+    epoch -= sign * (oh * 3600 + om * 60);
     u64::try_from(epoch).ok()
 }
 
@@ -770,17 +1404,41 @@ fn http_get(url: &str) -> Result<String, String> {
     }
     #[cfg(windows)]
     {
-        let script = format!(
-            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; \
-             (Invoke-WebRequest -UseBasicParsing -TimeoutSec 25 -Uri '{}' \
-             -Headers @{{'User-Agent'='dohwa-cleaner';'Accept'='application/vnd.github+json'}}).Content",
-            url.replace('\'', "''")
-        );
+        // 주소는 환경변수로 넘겨 스크립트 문자열에 끼워 넣지 않는다.
+        let script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; \
+             try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 25 -Uri $env:DOHWA_HTTP_URL \
+             -Headers @{'User-Agent'='dohwa-cleaner';'Accept'='application/vnd.github+json'}).Content } \
+             catch { $status = 0; try { $status = [int]$_.Exception.Response.StatusCode } catch {}; \
+             $remaining = ''; try { $remaining = [string]$_.Exception.Response.Headers['X-RateLimit-Remaining'] } catch {}; \
+             Write-Output ('DOHWA_HTTP_ERROR:' + $status + ':' + $remaining + ':' + $_.Exception.Message); exit 1 }";
         let mut cmd = std::process::Command::new(powershell_exe());
-        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .env("DOHWA_HTTP_URL", url);
         let (success, _code, stdout, stderr) = run_command_timeout(&mut cmd, 30)
             .map_err(|e| format!("업데이트 확인 실패: {e}"))?;
         if !success {
+            // GitHub rate limit(403/429 + remaining 0)은 "최신"과 구분해 알린다.
+            if let Some(marker) = stdout
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("DOHWA_HTTP_ERROR:"))
+            {
+                let mut parts = marker.splitn(3, ':');
+                let status: i32 = parts.next().unwrap_or_default().trim().parse().unwrap_or(0);
+                let remaining = parts.next().unwrap_or_default().trim();
+                let message = parts.next().unwrap_or_default().trim();
+                if status == 429 || (status == 403 && (remaining == "0" || message.to_lowercase().contains("rate limit"))) {
+                    return Err(
+                        "GitHub 요청 한도에 걸려 최신 버전을 확인하지 못했어요. 잠시 후 다시 시도해주세요. (최신이라는 뜻이 아니에요)"
+                            .into(),
+                    );
+                }
+                if status > 0 {
+                    let detail: String = message.chars().take(200).collect();
+                    return Err(format!(
+                        "최신 버전을 확인하지 못했어요. (HTTP {status} {detail})"
+                    ));
+                }
+            }
             let detail: String = stderr.trim().chars().take(300).collect();
             return Err(if detail.is_empty() {
                 "최신 버전을 확인하지 못했어요. 인터넷 연결을 확인해주세요.".into()
@@ -796,7 +1454,72 @@ fn http_get(url: &str) -> Result<String, String> {
     }
 }
 
+/// 지난 업데이트 설치 실패 로그 고지를 읽는다. 포인터 파일이 가리키는
+/// 로그가 우리 업데이트 임시 폴더 안의 파일일 때만 인정한다.
+/// 고지를 읽어도 포인터는 지우지 않는다(프론트 표시 전 유실 방지).
+/// 다음 업데이트 시도 시작/성공 시 헬퍼가 정리한다.
+fn update_failure_notice() -> Option<String> {
+    let pointer = std::env::temp_dir().join("dohwa-cleaner-update-last-failure.txt");
+    let log_path_text = std::fs::read_to_string(&pointer).ok()?;
+    let log_path = PathBuf::from(log_path_text.trim().trim_start_matches('\u{feff}').trim());
+    let parent = log_path.parent()?;
+    let parent_name = parent.file_name()?.to_string_lossy().to_string();
+    if !parent_name.starts_with("dohwa-cleaner-update-")
+        || log_path.file_name()?.to_string_lossy() != "update-failure.log"
+        || std::fs::symlink_metadata(&log_path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(true)
+    {
+        return None;
+    }
+    let log = std::fs::read_to_string(&log_path).ok()?;
+    let first: String = log.lines().next().unwrap_or_default().chars().take(300).collect();
+    if first.trim().is_empty() {
+        return None;
+    }
+    Some(format!(
+        "지난 업데이트 설치가 실패했어요. {first} (로그: {})",
+        log_path.display()
+    ))
+}
+
+/// 오래된(7일 초과) 업데이트 임시 폴더를 정리한다. 실패 로그가 있는
+/// 폴더는 고지용으로 남긴다. 링크는 따라가지 않는다.
+fn cleanup_stale_update_dirs() {
+    let temp = std::env::temp_dir();
+    let Ok(entries) = std::fs::read_dir(&temp) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.filter_map(|e| e.ok()) {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("dohwa-cleaner-update-") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        if path.join("update-failure.log").is_file() {
+            continue;
+        }
+        let stale = meta
+            .modified()
+            .ok()
+            .and_then(|t| now.duration_since(t).ok())
+            .map(|age| age.as_secs() > 7 * 24 * 3600)
+            .unwrap_or(false);
+        if stale {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+}
+
 fn fetch_update_info() -> Result<UpdateInfo, String> {
+    cleanup_stale_update_dirs();
     let body = http_get(RELEASES_API)?;
     let json: serde_json::Value =
         serde_json::from_str(&body).map_err(|e| format!("버전 정보 해석 실패: {e}"))?;
@@ -810,9 +1533,7 @@ fn fetch_update_info() -> Result<UpdateInfo, String> {
         assets.iter().find(|a| {
             let name = a["name"].as_str().unwrap_or_default();
             let url = a["browser_download_url"].as_str().unwrap_or_default();
-            name.ends_with("-setup.exe")
-                && validate_single_path_component(name).is_ok()
-                && validate_download_url(url).is_ok()
+            is_setup_asset_name(name) && validate_download_url(url).is_ok()
         })
     });
     let download_url = setup_asset
@@ -821,6 +1542,7 @@ fn fetch_update_info() -> Result<UpdateInfo, String> {
     let setup_file_name = setup_asset
         .and_then(|a| a["name"].as_str())
         .map(|n| n.to_string());
+    let setup_size = setup_asset.and_then(|a| a["size"].as_u64());
     // 설치 파일 무결성 검증용 SHA256SUMS.txt 자산도 함께 보관한다(프론트 미전송).
     let sha256sums_url = assets.and_then(|assets| {
         assets.iter().find_map(|a| {
@@ -835,15 +1557,84 @@ fn fetch_update_info() -> Result<UpdateInfo, String> {
             }
         })
     });
-    // 버전이 같으므로 설치 파일이 올라온 시각과 내 빌드 시각을 비교한다.
-    // 내 빌드의 자산은 빌드 시작 몇 분 뒤에 올라오므로 10분 여유를 둔다.
-    let asset_epoch = setup_asset
-        .and_then(|a| a["updated_at"].as_str())
-        .or_else(|| json["published_at"].as_str())
-        .and_then(parse_iso8601_epoch);
-    let update_available = asset_epoch
-        .map(|t| t > build_epoch() + 600)
-        .unwrap_or(false);
+    // 빌드 ID 자산(build-id.txt, 숫자 한 줄)이 있으면 숫자 비교를 우선한다.
+    let build_id_url = assets.and_then(|assets| {
+        assets.iter().find_map(|a| {
+            let name = a["name"].as_str().unwrap_or_default();
+            let url = a["browser_download_url"].as_str().unwrap_or_default();
+            if name.eq_ignore_ascii_case("build-id.txt")
+                && validate_build_id_url(url).is_ok()
+            {
+                Some(url.to_string())
+            } else {
+                None
+            }
+        })
+    });
+    // build-id 자산이 있는데 조회에 실패하면(rate limit 등) "최신"으로
+    // 오인하지 않게 오류로 구분한다. 자산 자체가 없을 때만 시각 비교로 간다.
+    let remote_build_id = match &build_id_url {
+        Some(url) => {
+            let text = http_get(url).map_err(|e| {
+                format!("업데이트 빌드 정보를 확인하지 못했어요. {e}")
+            })?;
+            // 자산이 있는데 숫자로 읽히지 않으면 시각 비교로 조용히
+            // 폴백하지 않고 오류로 구분한다 (위 주석과 같은 원칙).
+            let parsed = text
+                .lines()
+                .map(|line| line.trim())
+                .find(|line| !line.is_empty())
+                .and_then(|line| line.parse::<u64>().ok())
+                .filter(|id| *id > 0);
+            match parsed {
+                Some(id) => Some(id),
+                None => {
+                    return Err(
+                        "업데이트 빌드 정보를 확인하지 못했어요. 잠시 후 다시 시도해주세요."
+                            .into(),
+                    )
+                }
+            }
+        }
+        None => None,
+    };
+    // 설치 파일 자산이 없으면 업데이트 없음으로 본다.
+    // 크기 상한을 넘는 자산도 업데이트로 보지 않는다.
+    // 설치 자산이 없거나 상한을 넘으면 릴리스가 불완전한 것이므로
+    // "최신"으로 표시하지 않고 오류로 구분한다.
+    if setup_asset.is_none() {
+        return Err(
+            "최신 릴리스에 설치 파일이 없어 업데이트를 확인할 수 없어요. 잠시 후 다시 시도해주세요."
+                .into(),
+        );
+    }
+    if setup_size
+        .map(|size| size == 0 || size > MAX_UPDATE_INSTALLER_BYTES)
+        .unwrap_or(false)
+    {
+        return Err(
+            "업데이트 설치 파일 크기가 허용 범위를 벗어나 설치를 중단했어요.".into(),
+        );
+    }
+    // 내 빌드 ID가 0(로컬/미주입 빌드)이면 숫자 비교를 할 수 없으므로
+    // 시각 비교로 폴백한다. 그렇지 않으면 그런 빌드는 업데이트를
+    // 영원히 감지하지 못한다.
+    let local_build_id = build_id();
+    let update_available = match (local_build_id, remote_build_id) {
+        (local, Some(remote)) if local > 0 => remote > local,
+        _ => {
+            // 메타(build-id)가 없거나 내 ID가 0이면 기존 방식: 설치
+            // 파일이 올라온 시각과 내 빌드 시각 비교. 내 빌드의 자산은
+            // 빌드 시작 몇 분 뒤에 올라오므로 10분 여유를 둔다.
+            let asset_epoch = setup_asset
+                .and_then(|a| a["updated_at"].as_str())
+                .or_else(|| json["published_at"].as_str())
+                .and_then(parse_iso8601_epoch);
+            asset_epoch
+                .map(|t| t > build_epoch() + 600)
+                .unwrap_or(false)
+        }
+    };
     let release_url = json["html_url"]
         .as_str()
         .filter(|u| u.starts_with(RELEASE_PAGE_PREFIX))
@@ -856,6 +1647,8 @@ fn fetch_update_info() -> Result<UpdateInfo, String> {
         release_url,
         sha256sums_url,
         setup_file_name,
+        setup_size,
+        failure_notice: update_failure_notice(),
     })
 }
 
@@ -902,10 +1695,20 @@ fn validate_release_asset_url(url: &str) -> Result<(&str, &str), String> {
 /// 프론트가 준 주소는 쓰지 않고, 백엔드가 GitHub API에서 다시 조회한 값만 넘긴다.
 fn validate_download_url(url: &str) -> Result<(), String> {
     let (_tag, file_name) = validate_release_asset_url(url)?;
-    if file_name.ends_with("-setup.exe") {
+    if is_setup_asset_name(file_name) {
         Ok(())
     } else {
         Err("업데이트 파일 주소를 확인하지 못했어요.".into())
+    }
+}
+
+/// build-id.txt 자산 주소 검증.
+fn validate_build_id_url(url: &str) -> Result<(), String> {
+    let (_tag, file_name) = validate_release_asset_url(url)?;
+    if file_name.eq_ignore_ascii_case("build-id.txt") {
+        Ok(())
+    } else {
+        Err("업데이트 빌드 정보 주소를 확인하지 못했어요.".into())
     }
 }
 
@@ -930,11 +1733,15 @@ fn relaunch_target() -> Option<PathBuf> {
             .unwrap_or(false);
         if name_ok {
             if let Some(parent) = current.parent() {
-                let parent_lower = parent.to_string_lossy().to_lowercase();
+                // 부분 문자열이 아니라 알려진 폴더 아래인지로 판정한다.
+                // (D:\appdata\local\... 같은 우연한 경로 오인 방지)
+                let under_known = ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"]
+                    .iter()
+                    .filter_map(|var| env_path(var))
+                    .any(|root| path_is_within(parent, &root));
                 // NSIS 설치 폴더에는 uninstall.exe가 함께 있다.
-                let installed_here = parent.join("uninstall.exe").is_file()
-                    || parent_lower.contains(r"\appdata\local\")
-                    || parent_lower.contains(r"\program files");
+                let installed_here =
+                    parent.join("uninstall.exe").is_file() || under_known;
                 if installed_here {
                     return Some(current);
                 }
@@ -945,8 +1752,14 @@ fn relaunch_target() -> Option<PathBuf> {
 }
 
 /// curl(System32 절대 경로, https 강제)로 파일을 내려받는다.
+/// 다운로드 크기는 max_bytes 상한을 curl과 사후 검사로 모두 강제한다.
 #[cfg(windows)]
-fn curl_download(url: &str, dest: &Path, max_time_secs: u64) -> Result<(), String> {
+fn curl_download(
+    url: &str,
+    dest: &Path,
+    max_time_secs: u64,
+    max_bytes: u64,
+) -> Result<(), String> {
     let mut cmd = std::process::Command::new(curl_exe());
     cmd.args([
         "-L",
@@ -964,6 +1777,8 @@ fn curl_download(url: &str, dest: &Path, max_time_secs: u64) -> Result<(), Strin
         "--max-time",
     ])
     .arg(max_time_secs.to_string())
+    .arg("--max-filesize")
+    .arg(max_bytes.to_string())
     .arg("-o")
     .arg(dest)
     .arg(url);
@@ -977,6 +1792,11 @@ fn curl_download(url: &str, dest: &Path, max_time_secs: u64) -> Result<(), Strin
         } else {
             format!("업데이트 다운로드에 실패했어요. ({detail})")
         });
+    }
+    let size = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+    if size > max_bytes {
+        let _ = std::fs::remove_file(dest);
+        return Err("업데이트 파일이 너무 커서 설치를 중단했어요.".into());
     }
     Ok(())
 }
@@ -999,12 +1819,16 @@ fn download_and_install_update_impl(app: AppHandle) -> Result<(), String> {
         .sha256sums_url
         .ok_or("업데이트 검증 파일(SHA256SUMS.txt)이 없어 설치를 중단했어요.")?;
     validate_sha256sums_url(&sums_url)?;
+    if info
+        .setup_size
+        .map(|size| size == 0 || size > MAX_UPDATE_INSTALLER_BYTES)
+        .unwrap_or(false)
+    {
+        return Err("업데이트 파일 크기를 확인할 수 없어 설치를 중단했어요.".into());
+    }
     let setup_file_name = info
         .setup_file_name
-        .filter(|name| {
-            name.ends_with("-setup.exe")
-                && validate_single_path_component(name).is_ok()
-        })
+        .filter(|name| is_setup_asset_name(name))
         .ok_or("업데이트 설치 파일 이름을 확인하지 못했어요.")?;
 
     // 난수 이름 임시 폴더를 신규 생성으로 강제한다(이미 있으면 실패).
@@ -1016,11 +1840,11 @@ fn download_and_install_update_impl(app: AppHandle) -> Result<(), String> {
     let installer = dir.join(&setup_file_name);
     let sums_path = dir.join("SHA256SUMS.txt");
 
-    let download_result = (|| -> Result<(), String> {
-        curl_download(&sums_url, &sums_path, 60)?;
-        curl_download(&url, &installer, 300)?;
+    let download_result = (|| -> Result<(String, u64), String> {
+        curl_download(&sums_url, &sums_path, 60, MAX_UPDATE_META_BYTES)?;
+        curl_download(&url, &installer, 300, MAX_UPDATE_INSTALLER_BYTES)?;
         let size = std::fs::metadata(&installer).map(|m| m.len()).unwrap_or(0);
-        if size < 100_000 {
+        if size < 100_000 || size > MAX_UPDATE_INSTALLER_BYTES {
             return Err("업데이트 파일이 올바르지 않아 설치를 중단했어요.".into());
         }
         // SHA256SUMS.txt에서 설치 파일명의 해시를 찾아 실제 해시와 대조한다.
@@ -1050,53 +1874,98 @@ fn download_and_install_update_impl(app: AppHandle) -> Result<(), String> {
                 "업데이트 파일 해시가 일치하지 않아 설치를 중단했어요.".into(),
             );
         }
-        Ok(())
+        Ok((expected, size))
     })();
-    if let Err(e) = download_result {
-        // 검증되지 않은 설치 파일이 남지 않게 임시 폴더를 지운다.
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err(e);
-    }
+    let (expected_hash, expected_size) = match download_result {
+        Ok(v) => v,
+        Err(e) => {
+            // 검증되지 않은 설치 파일이 남지 않게 임시 폴더를 지운다.
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+    };
 
     // 앱이 종료된 뒤 무인 설치(/S)를 실행하고, 종료 코드가 0/3010일 때만
-    // 앱을 다시 켜는 헬퍼를 띄운다. 실패하면 로그 파일을 남기고, 로그 경로를
-    // 임시 폴더의 고정 파일에 기록한다(메시지 박스/토스트 없음).
-    let quote = |p: &Path| p.to_string_lossy().replace('\'', "''");
+    // 앱을 다시 켜는 헬퍼를 띄운다. 경로는 스크립트 문자열에 끼워 넣지
+    // 않고 환경변수로만 넘긴다(스크립트 주입 차단). 헬퍼는 실행 직전에
+    // 설치 파일 크기/해시를 다시 검증하고, 성공하면 임시 폴더와 지난
+    // 실패 포인터를 정리하며, 실패하면 로그만 남기고 포인터를 기록한다
+    // (다음 업데이트 확인 때 failure_notice로 고지).
     let log_path = dir.join("update-failure.log");
     let log_pointer = std::env::temp_dir().join("dohwa-cleaner-update-last-failure.txt");
     let relaunch = relaunch_target()
-        .map(|target| {
-            format!(
-                "if (Test-Path -LiteralPath '{}') {{ Start-Process -FilePath '{}' }}",
-                quote(&target),
-                quote(&target)
-            )
-        })
+        .map(|target| target.to_string_lossy().to_string())
         .unwrap_or_default();
-    let script = format!(
-        "$logPath = '{log}'; $pointerPath = '{pointer}'; \
-         try {{ \
+    let script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; \
+         $installer = $env:DOHWA_UPDATE_INSTALLER; $logPath = $env:DOHWA_UPDATE_LOG; \
+         $pointerPath = $env:DOHWA_UPDATE_POINTER; $relaunch = $env:DOHWA_UPDATE_RELAUNCH; \
+         $expectedHash = $env:DOHWA_UPDATE_SHA256; $expectedSize = [int64]$env:DOHWA_UPDATE_SIZE; \
+         $dir = Split-Path -Parent $installer; \
+         function Write-Failure($message) { \
+           try { \"$(Get-Date -Format o) $message\" | Out-File -LiteralPath $logPath -Encoding utf8; \
+                 $logPath | Out-File -LiteralPath $pointerPath -Encoding utf8 } catch {} \
+         }; \
+         try { \
            Start-Sleep -Milliseconds 800; \
-           $p = Start-Process -FilePath '{installer}' -ArgumentList '/S' -Wait -PassThru; \
+           $item = Get-Item -LiteralPath $installer -ErrorAction Stop; \
+           if ($item.Length -ne $expectedSize) { throw \"installer size mismatch: $($item.Length) != $expectedSize\" }; \
+           $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant(); \
+           if ($hash -ne $expectedHash.ToLowerInvariant()) { throw 'installer hash mismatch before install' }; \
+           $p = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru; \
            $p.WaitForExit(); \
-           if ($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010) {{ {relaunch} }} \
-           else {{ \
-             \"$(Get-Date -Format o) update install failed, exit code: $($p.ExitCode), installer: {installer}\" | Out-File -LiteralPath $logPath -Encoding utf8; \
-             $logPath | Out-File -LiteralPath $pointerPath -Encoding utf8 \
-           }} \
-         }} catch {{ \
-           \"$(Get-Date -Format o) update install error: $_\" | Out-File -LiteralPath $logPath -Encoding utf8; \
-           $logPath | Out-File -LiteralPath $pointerPath -Encoding utf8 \
-         }}",
-        log = quote(&log_path),
-        pointer = quote(&log_pointer),
-        installer = quote(&installer),
-        relaunch = relaunch,
-    );
+           if ($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010) { \
+             try { Remove-Item -LiteralPath $pointerPath -Force -ErrorAction SilentlyContinue } catch {}; \
+             if ($relaunch -and (Test-Path -LiteralPath $relaunch)) { Start-Process -FilePath $relaunch }; \
+             try { if ((Split-Path -Leaf $dir) -like 'dohwa-cleaner-update-*') { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue } } catch {} \
+           } else { \
+             Write-Failure \"update install failed, exit code: $($p.ExitCode), installer: $installer\"; \
+             try { Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue; \
+                   Remove-Item -LiteralPath (Join-Path $dir 'SHA256SUMS.txt') -Force -ErrorAction SilentlyContinue; \
+                   Remove-Item -LiteralPath (Join-Path $dir 'update-helper.ps1') -Force -ErrorAction SilentlyContinue } catch {} \
+           } \
+         } catch { \
+           Write-Failure \"update install error: $_\"; \
+           try { Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue; \
+                 Remove-Item -LiteralPath (Join-Path $dir 'SHA256SUMS.txt') -Force -ErrorAction SilentlyContinue; \
+                 Remove-Item -LiteralPath (Join-Path $dir 'update-helper.ps1') -Force -ErrorAction SilentlyContinue } catch {} \
+         }";
     let script_path = dir.join("update-helper.ps1");
-    atomic_write(&script_path, script.as_bytes())
-        .map_err(|e| format!("업데이트 준비 실패: {e}"))?;
-    {
+    if let Err(e) = atomic_write(&script_path, script.as_bytes()) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(format!("업데이트 준비 실패: {e}"));
+    }
+    // 헬퍼 실행 직전 재검증: 폴더/설치 파일/스크립트가 링크로 바뀌지
+    // 않았고, 설치 파일이 여전히 이 폴더 안이며 해시가 같은지 확인한다.
+    let revalidate = (|| -> Result<(), String> {
+        for path in [&dir, &installer, &script_path] {
+            let meta = std::fs::symlink_metadata(path)
+                .map_err(|e| format!("업데이트 파일 확인 실패: {e}"))?;
+            if meta.file_type().is_symlink() {
+                return Err("업데이트 파일이 링크로 바뀌어 설치를 중단했어요.".into());
+            }
+        }
+        let installer_parent = installer
+            .parent()
+            .ok_or_else(|| "업데이트 파일 위치를 확인할 수 없어요.".to_string())?;
+        if normalize_path_for_compare(installer_parent) != normalize_path_for_compare(&dir)
+            || !is_setup_asset_name(&setup_file_name)
+        {
+            return Err("업데이트 파일 위치가 올바르지 않아 설치를 중단했어요.".into());
+        }
+        let bytes = std::fs::read(&installer)
+            .map_err(|e| format!("업데이트 파일을 읽지 못했어요: {e}"))?;
+        if bytes.len() as u64 != expected_size || sha256_hex(&bytes) != expected_hash {
+            return Err(
+                "업데이트 파일이 검증 뒤 바뀌어 설치를 중단했어요.".into(),
+            );
+        }
+        Ok(())
+    })();
+    if let Err(e) = revalidate {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e);
+    }
+    let spawn_result = {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         std::process::Command::new(powershell_exe())
@@ -1110,10 +1979,19 @@ fn download_and_install_update_impl(app: AppHandle) -> Result<(), String> {
                 "-File",
             ])
             .arg(&script_path)
+            .env("DOHWA_UPDATE_INSTALLER", &installer)
+            .env("DOHWA_UPDATE_LOG", &log_path)
+            .env("DOHWA_UPDATE_POINTER", &log_pointer)
+            .env("DOHWA_UPDATE_RELAUNCH", &relaunch)
+            .env("DOHWA_UPDATE_SHA256", &expected_hash)
+            .env("DOHWA_UPDATE_SIZE", expected_size.to_string())
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
+    };
+    if let Err(e) = spawn_result {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(format!("업데이트 설치 시작 실패: {e}"));
     }
-        .map_err(|e| format!("업데이트 설치 시작 실패: {e}"))?;
 
     // 설치 프로그램이 파일을 덮어쓸 수 있게 앱을 종료한다.
     app.exit(0);
@@ -1133,16 +2011,32 @@ async fn download_and_install_update(app: AppHandle) -> Result<(), String> {
 }
 
 /// GitHub 릴리스 주소만 기본 브라우저로 연다.
-/// cmd /C start를 쓰지 않고 ShellExecuteW로 직접 연다. URL은 허용 문자만 통과한다
-/// (&, ^, %, | 같은 메타문자와 공백/제어문자는 거부).
+/// cmd /C start를 쓰지 않고 ShellExecuteW로 직접 연다(셸을 거치지 않아
+/// 쿼리의 &도 주입이 되지 않는다). 저장소 주소 대소문자는 무시하고,
+/// %, ^, | 같은 문자와 공백/제어문자, .. 구간은 거부한다.
 #[tauri::command]
-fn open_url(url: String) -> Result<(), String> {
-    let allowed = url.starts_with(RELEASE_PAGE_PREFIX)
+async fn open_url(url: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || open_url_impl(&url))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn open_url_impl(url: &str) -> Result<(), String> {
+    let url = url.to_string();
+    let prefix_ok = url
+        .get(..RELEASE_PAGE_PREFIX.len())
+        .map(|prefix| prefix.eq_ignore_ascii_case(RELEASE_PAGE_PREFIX))
+        .unwrap_or(false);
+    let allowed = prefix_ok
         && !url.contains("/../")
         && !url.ends_with("/..")
+        && !url.contains("..")
         && url.chars().all(|c| {
             c.is_ascii_alphanumeric()
-                || matches!(c, ':' | '/' | '.' | '_' | '-' | '~' | '?' | '=' | '#' | '+')
+                || matches!(
+                    c,
+                    ':' | '/' | '.' | '_' | '-' | '~' | '?' | '=' | '#' | '+' | '&'
+                )
         });
     if !allowed {
         return Err("허용되지 않은 주소예요.".into());
@@ -1188,66 +2082,57 @@ fn open_url(url: String) -> Result<(), String> {
     }
 }
 
-/// 백업 폴더 등을 탐색기로 연다. UNC/장치 경로는 거부하고, canonicalize 후
-/// 허용 루트(사용자 프로필, Program Files, ProgramData, 앱 데이터, TEMP)
-/// 아래 폴더만 연다. 탐색기는 절대 경로로 실행한다.
+/// 백업/설치 폴더 등을 탐색기로 연다. 로컬 드라이브(C:뿐 아니라 D: 등)의
+/// 폴더는 허용하되 UNC/장치/원격 드라이브와 자격증명 폴더(.ssh/.gnupg/.aws,
+/// 그 하위 포함)는 거부한다. canonicalize 후 판정하므로 정션으로 자격증명
+/// 폴더를 가리켜도 걸린다. 긴 경로는 verbatim(\\?\) 형태로 탐색기에 넘긴다.
 #[tauri::command]
-fn open_folder(path: String) -> Result<(), String> {
-    let raw = PathBuf::from(path.trim());
-    if raw.as_os_str().is_empty() || is_unc_path(&raw) || is_device_path(&raw) {
+async fn open_folder(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || open_folder_impl(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn open_folder_impl(path: &str) -> Result<(), String> {
+    let raw = PathBuf::from(path.trim().trim_matches('"').trim());
+    if raw.as_os_str().is_empty()
+        || !is_absolute_windows_path(&raw)
+        || is_unc_path(&raw)
+        || is_device_path(&raw)
+        || path_is_remote_drive(&raw)
+    {
         return Err("허용되지 않은 폴더 경로예요.".into());
     }
     let canonical = std::fs::canonicalize(&raw)
         .map_err(|_| "폴더를 찾지 못했어요.".to_string())?;
-    // canonicalize 결과의 \\?\UNC\... / \\.\... 도 거부한다.
-    if is_unc_path(&canonical) {
+    if is_unc_path(&canonical) || path_is_remote_drive(&canonical) {
         return Err("허용되지 않은 폴더 경로예요.".into());
     }
-    // \\?\C:\... verbatim 접두사는 떼고 비교/실행한다.
+    if !canonical.is_dir() {
+        return Err("폴더를 찾지 못했어요.".into());
+    }
+    // 자격증명 폴더 자체와 그 하위는 열지 않는다 (어느 드라이브/프로필이든).
+    let components = path_components_lower(&canonical);
+    if components
+        .iter()
+        .any(|c| matches!(c.as_str(), ".ssh" | ".gnupg" | ".aws"))
+    {
+        return Err("허용되지 않은 폴더 경로예요.".into());
+    }
+    // 짧은 경로는 verbatim 접두사를 떼고, 긴 경로(248자 이상)는
+    // MAX_PATH 제한을 피하려 verbatim 형태 그대로 넘긴다.
     let canonical_text = canonical.to_string_lossy().to_string();
-    let target = if let Some(rest) = canonical_text.strip_prefix(r"\\?\") {
+    let target = if canonical_text.chars().count() >= 248 {
+        if canonical_text.starts_with(r"\\?\") {
+            canonical.clone()
+        } else {
+            PathBuf::from(format!(r"\\?\{canonical_text}"))
+        }
+    } else if let Some(rest) = canonical_text.strip_prefix(r"\\?\") {
         PathBuf::from(rest)
     } else {
         canonical
     };
-    if !target.is_dir() {
-        return Err("폴더를 찾지 못했어요.".into());
-    }
-
-    let mut roots: Vec<PathBuf> = Vec::new();
-    for var in [
-        "USERPROFILE",
-        "ProgramFiles",
-        "ProgramFiles(x86)",
-        "ProgramData",
-        "LOCALAPPDATA",
-        "APPDATA",
-        "TEMP",
-        "TMP",
-    ] {
-        if let Some(value) = std::env::var_os(var) {
-            if !value.is_empty() {
-                roots.push(PathBuf::from(value));
-            }
-        }
-    }
-    roots.push(std::env::temp_dir());
-    let allowed = roots.iter().any(|root| {
-        // 루트도 canonicalize해 심볼릭 링크/짧은 이름 차이를 없앤다.
-        let root_canonical = std::fs::canonicalize(root)
-            .map(|p| {
-                let text = p.to_string_lossy().to_string();
-                match text.strip_prefix(r"\\?\") {
-                    Some(rest) => PathBuf::from(rest),
-                    None => p,
-                }
-            })
-            .unwrap_or_else(|_| root.clone());
-        path_is_within(&target, &root_canonical)
-    });
-    if !allowed {
-        return Err("허용되지 않은 폴더 경로예요.".into());
-    }
 
     #[cfg(windows)]
     {
@@ -1259,6 +2144,7 @@ fn open_folder(path: String) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
+        let _ = target;
         Err("Windows 프로그램에서만 가능해요.".into())
     }
 }
@@ -1288,19 +2174,28 @@ const UNINSTALL_ROOTS: [(&str, &str); 4] = [
 ];
 
 /// "HKLM|경로" 식별자를 검증하고 나눈다. Uninstall 루트 아래 한 단계 키만 허용한다.
-fn parse_program_id(id: &str) -> Result<(&str, &str), String> {
+fn parse_program_id(id: &str) -> Result<(&'static str, &str), String> {
+    if id.chars().count() > 4096 || id.chars().any(|c| c.is_control()) {
+        return Err("잘못된 프로그램 식별자예요.".into());
+    }
     let (hive, path) = id
         .split_once('|')
         .ok_or_else(|| "잘못된 프로그램 식별자예요.".to_string())?;
     let lower = path.to_lowercase();
     for (root_hive, root) in UNINSTALL_ROOTS {
-        if hive != root_hive {
+        if !hive.eq_ignore_ascii_case(root_hive) {
             continue;
         }
         let prefix = format!("{}\\", root.to_lowercase());
         if let Some(rest) = lower.strip_prefix(&prefix) {
-            if !rest.is_empty() && !rest.contains('\\') {
-                return Ok((hive, path));
+            // 키 이름 한 조각만: 구분자/./.. /앞뒤 공백은 거부한다.
+            if !rest.is_empty()
+                && !rest.contains('\\')
+                && rest != "."
+                && rest != ".."
+                && rest.trim() == rest
+            {
+                return Ok((root_hive, path));
             }
         }
     }
@@ -1310,10 +2205,54 @@ fn parse_program_id(id: &str) -> Result<(&str, &str), String> {
 fn format_install_date(raw: &str) -> String {
     let s = raw.trim();
     if s.len() == 8 && s.chars().all(|c| c.is_ascii_digit()) {
-        format!("{}-{}-{}", &s[0..4], &s[4..6], &s[6..8])
-    } else {
-        s.to_string()
+        let year: i64 = s[0..4].parse().unwrap_or(0);
+        let month: u32 = s[4..6].parse().unwrap_or(0);
+        let day: u32 = s[6..8].parse().unwrap_or(0);
+        if valid_calendar_date(year, month, day) {
+            return format!("{}-{}-{}", &s[0..4], &s[4..6], &s[6..8]);
+        }
+        // 20261340 같은 비정상 날짜는 날짜처럼 표시하지 않는다.
+        return String::new();
     }
+    // 이미 YYYY-MM-DD 형태면 검증해 통과한 것만, 그 외 원본은 길이만 제한한다.
+    let bytes = s.as_bytes();
+    if bytes.len() == 10 && bytes[4] == b'-' && bytes[7] == b'-' {
+        let parsed = (
+            s[0..4].parse::<i64>(),
+            s[5..7].parse::<u32>(),
+            s[8..10].parse::<u32>(),
+        );
+        if let (Ok(year), Ok(month), Ok(day)) = parsed {
+            return if valid_calendar_date(year, month, day) {
+                s.to_string()
+            } else {
+                String::new()
+            };
+        }
+        return String::new();
+    }
+    s.chars().take(64).collect()
+}
+
+/// 실제 달력 날짜인지 검사한다 (윤년 포함).
+fn valid_calendar_date(year: i64, month: u32, day: u32) -> bool {
+    if !(1970..=2100).contains(&year) || !(1..=12).contains(&month) || day == 0 {
+        return false;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        _ => return false,
+    };
+    day <= days_in_month
 }
 
 /// DisplayIcon 값("C:\...\app.exe,0", `"C:\...\app.exe",-101`)을
@@ -1357,8 +2296,69 @@ fn clean_icon_path(raw: &str) -> String {
     parse_display_icon(raw).map(|(path, _)| path).unwrap_or_default()
 }
 
+/// 레지스트리 값을 문자열로 읽는다. REG_SZ/REG_EXPAND_SZ가 아니어도
+/// 숫자 타입(DWORD/QWORD)이면 숫자 문자열로 바꾸고, 그 외는 빈 문자열이다
+/// (DisplayName이 비문자열이라 프로그램이 목록에서 사라지는 것 방지).
+#[cfg(windows)]
+fn reg_value_to_string(key: &winreg::RegKey, name: &str) -> String {
+    if let Ok(value) = key.get_value::<String, _>(name) {
+        return value;
+    }
+    let Ok(raw) = key.get_raw_value(name) else {
+        return String::new();
+    };
+    match raw.vtype {
+        winreg::enums::RegType::REG_SZ | winreg::enums::RegType::REG_EXPAND_SZ => {
+            reg_string_from_bytes(&raw.bytes)
+        }
+        winreg::enums::RegType::REG_DWORD => {
+            if raw.bytes.len() >= 4 {
+                u32::from_le_bytes([raw.bytes[0], raw.bytes[1], raw.bytes[2], raw.bytes[3]])
+                    .to_string()
+            } else {
+                String::new()
+            }
+        }
+        winreg::enums::RegType::REG_QWORD => {
+            if raw.bytes.len() >= 8 {
+                u64::from_le_bytes([
+                    raw.bytes[0], raw.bytes[1], raw.bytes[2], raw.bytes[3],
+                    raw.bytes[4], raw.bytes[5], raw.bytes[6], raw.bytes[7],
+                ])
+                .to_string()
+            } else {
+                String::new()
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+/// DWORD/QWORD/숫자 문자열을 u64로 읽는다 (EstimatedSize QWORD 등).
+#[cfg(windows)]
+fn reg_value_to_u64(key: &winreg::RegKey, name: &str) -> Option<u64> {
+    if let Ok(value) = key.get_value::<u64, _>(name) {
+        return Some(value);
+    }
+    if let Ok(value) = key.get_value::<u32, _>(name) {
+        return Some(value as u64);
+    }
+    let text = reg_value_to_string(key, name);
+    text.trim().parse::<u64>().ok()
+}
+
 #[cfg(windows)]
 fn read_uninstall_root(hive_name: &str, root_path: &str) -> Vec<Program> {
+    read_uninstall_root_checked(hive_name, root_path).unwrap_or_default()
+}
+
+/// Uninstall 루트 읽기. 루트 자체가 없는 것(NotFound)은 빈 목록이고,
+/// 권한 거부 등 다른 오류는 Err로 구분한다 (known 기준점 보호용).
+#[cfg(windows)]
+fn read_uninstall_root_checked(
+    hive_name: &str,
+    root_path: &str,
+) -> Result<Vec<Program>, String> {
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
     use winreg::RegKey;
 
@@ -1367,24 +2367,24 @@ fn read_uninstall_root(hive_name: &str, root_path: &str) -> Vec<Program> {
     } else {
         RegKey::predef(HKEY_CURRENT_USER)
     };
-    let Ok(root) = hive.open_subkey(root_path) else {
-        return Vec::new();
+    let root = match hive.open_subkey(root_path) {
+        Ok(root) => root,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(2) => {
+            return Ok(Vec::new());
+        }
+        Err(e) => {
+            return Err(format!(
+                "프로그램 목록을 읽지 못했어요 ({hive_name} {root_path}): {e}"
+            ));
+        }
     };
     let mut programs = Vec::new();
     for sub_name in root.enum_keys().filter_map(|r| r.ok()) {
         let Ok(key) = root.open_subkey(&sub_name) else {
             continue;
         };
-        let get_str = |name: &str| -> String {
-            key.get_value::<String, _>(name).unwrap_or_default()
-        };
-        let get_u32 = |name: &str| -> Option<u32> {
-            key.get_value::<u32, _>(name).ok().or_else(|| {
-                key.get_value::<String, _>(name)
-                    .ok()
-                    .and_then(|s| s.trim().parse::<u32>().ok())
-            })
-        };
+        let get_str = |name: &str| -> String { reg_value_to_string(&key, name) };
+        let get_u64 = |name: &str| -> Option<u64> { reg_value_to_u64(&key, name) };
 
         let name = get_str("DisplayName").trim().to_string();
         if name.is_empty() {
@@ -1398,34 +2398,47 @@ fn read_uninstall_root(hive_name: &str, root_path: &str) -> Vec<Program> {
             publisher: get_str("Publisher").trim().to_string(),
             version: get_str("DisplayVersion").trim().to_string(),
             install_date: format_install_date(&get_str("InstallDate")),
-            size_kb: get_u32("EstimatedSize").map(|v| v as u64),
+            size_kb: get_u64("EstimatedSize"),
             install_location: get_str("InstallLocation").trim().to_string(),
             icon_path: clean_icon_path(&display_icon),
             icon: None,
             display_icon,
             uninstall_string: uninstall_string.clone(),
-            system: get_u32("SystemComponent") == Some(1),
-            uninstallable: get_u32("NoRemove") != Some(1),
+            system: get_u64("SystemComponent").map(|v| v != 0).unwrap_or(false),
+            uninstallable: get_u64("NoRemove").map(|v| v == 0).unwrap_or(true),
             has_quiet_uninstall: !get_str("QuietUninstallString").trim().is_empty(),
-            is_msi: is_msiexec_command(&uninstall_string),
+            // 조용한 삭제만 MSI인 경우도 병렬 실행(1618) 방지를 위해 MSI로 본다.
+            is_msi: is_msiexec_command(&uninstall_string)
+                || is_msiexec_command(&get_str("QuietUninstallString")),
         });
     }
-    programs
+    Ok(programs)
 }
 
 #[cfg(windows)]
 fn list_programs_impl() -> Result<Vec<Program>, String> {
     // 레지스트리 4개 경로(HKLM/HKCU x 64/32비트)를 병렬로 읽는다.
+    // 어느 루트든 권한 거부 등으로 못 읽으면 부분 목록을 전체로 오인해
+    // known 기준점이 덮이지 않게 오류로 구분한다(루트 없음은 빈 목록).
     let per_root: Vec<Vec<Program>> = std::thread::scope(|scope| {
         let handles: Vec<_> = UNINSTALL_ROOTS
             .iter()
-            .map(|(hive, root)| scope.spawn(move || read_uninstall_root(hive, root)))
+            .map(|(hive, root)| {
+                scope.spawn(move || read_uninstall_root_checked(hive, root))
+            })
             .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().unwrap_or_default())
-            .collect()
-    });
+        let mut out: Vec<Vec<Program>> = Vec::new();
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(programs)) => out.push(programs),
+                Ok(Err(e)) => return Err(e),
+                Err(_) => {
+                    return Err("프로그램 목록 읽기가 중단됐어요.".to_string());
+                }
+            }
+        }
+        Ok(out)
+    })?;
 
     let mut programs: Vec<Program> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -1438,13 +2451,18 @@ fn list_programs_impl() -> Result<Vec<Program>, String> {
                 .rsplit_once('\\')
                 .map(|(root, _)| root.to_lowercase())
                 .unwrap_or_default();
+            // 같은 이름/게시자/버전이라도 설치 위치가 다르면 다른 설치다.
+            let location_key = install_location_for_matching(&program.install_location)
+                .map(|p| normalize_path_for_compare(&p))
+                .unwrap_or_else(|| program.install_location.trim().to_lowercase());
             let dedupe_key = format!(
-                "{}|{}|{}|{}|{}",
+                "{}|{}|{}|{}|{}|{}",
                 id_root,
                 program.name.to_lowercase(),
                 program.publisher.to_lowercase(),
                 program.version.to_lowercase(),
-                program.system
+                program.system,
+                location_key
             );
             if seen.insert(dedupe_key) {
                 programs.push(program);
@@ -1479,6 +2497,21 @@ async fn list_programs(app: AppHandle) -> Result<Vec<Program>, String> {
 
 /// 아이콘을 뽑을 후보 파일들을 우선순위대로 반환한다.
 /// 1) DisplayIcon 2) 제거 프로그램 exe 3) 설치 폴더 안의 exe
+/// 아이콘 경로가 링크/정션을 따라가도 네트워크에 닿지 않는지 확인한다.
+/// 존재하지 않는 경로는 false(후보 제외)가 아니라 canonicalize 실패로
+/// 보아 호출 쪽이 원래 경로 기준으로 판단하게 한다.
+fn icon_path_is_network(path: &Path) -> bool {
+    if is_unc_path(path) || is_device_path(path) || path_is_remote_drive(path) {
+        return true;
+    }
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return is_unc_path(&canonical)
+            || is_device_path(&canonical)
+            || path_is_remote_drive(&canonical);
+    }
+    false
+}
+
 #[cfg(windows)]
 fn icon_candidates(program: &Program) -> Vec<(String, i32)> {
     let mut candidates: Vec<(String, i32)> = Vec::new();
@@ -1486,10 +2519,7 @@ fn icon_candidates(program: &Program) -> Vec<(String, i32)> {
     let mut push = |path: String, index: i32, candidates: &mut Vec<(String, i32)>| {
         // UNC/장치/네트워크 드라이브 경로는 네트워크 접근을 유발하므로 건너뛴다.
         let candidate_path = Path::new(&path);
-        if is_unc_path(candidate_path)
-            || is_device_path(candidate_path)
-            || path_is_remote_drive(candidate_path)
-        {
+        if icon_path_is_network(candidate_path) {
             return;
         }
         let key = format!("{}|{}", path.to_lowercase(), index);
@@ -1536,7 +2566,7 @@ fn find_install_exe(program: &Program) -> Option<String> {
         return None;
     }
     let dir = PathBuf::from(expand_env(raw));
-    if is_unc_path(&dir) || is_device_path(&dir) || path_is_remote_drive(&dir) {
+    if icon_path_is_network(&dir) {
         return None;
     }
     if !dir.is_dir() {
@@ -1554,10 +2584,15 @@ fn find_install_exe(program: &Program) -> Option<String> {
 
     let name_norm = normalize(&program.name);
     let publisher_norm = normalize(&program.publisher);
-    let mut best: Option<(i32, String)> = None;
+    let name_tokens = significant_name_tokens(&program.name);
+    // (점수, 파일 크기, 경로)
+    let mut candidates: Vec<(i32, u64, String)> = Vec::new();
     let mut scanned = 0usize;
     let mut stack: Vec<(PathBuf, usize)> = vec![(dir, 0)];
     while let Some((current, depth)) = stack.pop() {
+        if icon_path_is_network(&current) {
+            continue;
+        }
         let Ok(entries) = std::fs::read_dir(&current) else {
             continue;
         };
@@ -1567,10 +2602,18 @@ fn find_install_exe(program: &Program) -> Option<String> {
                 break;
             }
             let path = entry.path();
+            let is_link = entry
+                .file_type()
+                .map(|t| t.is_symlink())
+                .unwrap_or(false);
             if path.is_dir() {
-                if depth == 0 {
+                // 정션/링크 폴더는 따라가지 않는다(네트워크 도달 방지).
+                if depth == 0 && !is_link {
                     stack.push((path, depth + 1));
                 }
+                continue;
+            }
+            if is_link || icon_path_is_network(&path) {
                 continue;
             }
             let is_exe = path
@@ -1585,10 +2628,13 @@ fn find_install_exe(program: &Program) -> Option<String> {
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
             let stem_lower = stem.to_lowercase();
-            // 제거/설치/업데이트용 실행 파일 아이콘은 프로그램 아이콘이 아니다.
-            if ["unins", "uninstall", "setup", "install", "update", "crash"]
-                .iter()
-                .any(|prefix| stem_lower.starts_with(prefix))
+            // 제거/설치/업데이트/보조 실행 파일 아이콘은 프로그램 아이콘이 아니다.
+            if [
+                "unins", "uninstall", "setup", "install", "update", "crash",
+                "helper", "report", "dump", "elevate", "launcher",
+            ]
+            .iter()
+            .any(|prefix| stem_lower.starts_with(prefix))
             {
                 continue;
             }
@@ -1600,41 +2646,76 @@ fn find_install_exe(program: &Program) -> Option<String> {
                 && (stem_norm.contains(&name_norm) || name_norm.contains(&stem_norm))
             {
                 70
+            } else if name_token_match(&stem, &name_tokens) {
+                60
             } else if !publisher_norm.is_empty() && stem_norm == publisher_norm {
                 40
             } else {
                 10
             };
             if is_generic_name(&stem) {
-                score -= 5;
+                score -= 20;
             }
-            if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
-                best = Some((score, path.to_string_lossy().to_string()));
+            if depth == 0 {
+                score += 5;
             }
+            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            candidates.push((score, size, path.to_string_lossy().to_string()));
         }
     }
-    best.map(|(_, path)| path)
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let (best_score, _, best_path) = candidates.first()?;
+    // 근거가 약한데 후보가 여럿이면 엉뚱한 아이콘을 붙이지 않는다.
+    // 후보가 하나뿐이면 그 실행 파일이 본체일 가능성이 높아 쓴다.
+    if *best_score >= 40 || candidates.len() == 1 {
+        Some(best_path.clone())
+    } else {
+        None
+    }
 }
 
 /// 프로그램 하나의 아이콘 data URL을 구한다. 같은 파일은 캐시를 재사용한다.
 #[cfg(windows)]
-fn program_icon(
-    program: &Program,
-    cache: &mut HashMap<String, Option<String>>,
-) -> Option<String> {
+fn program_icon(program: &Program) -> Option<String> {
+    // 목록을 다시 불러도 재추출하지 않게 프로세스 메모리 캐시를 쓴다.
+    // 키에 파일 크기/수정 시각을 넣어 바뀐 파일은 다시 뽑는다.
+    // 디스크 캐시는 오래된 아이콘/개인 경로 잔존 문제로 쓰지 않는다.
+    static ICON_CACHE: std::sync::LazyLock<
+        std::sync::Mutex<HashMap<String, Option<String>>>,
+    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
     for (path, index) in icon_candidates(program) {
         let candidate_path = Path::new(&path);
-        if is_unc_path(candidate_path)
-            || is_device_path(candidate_path)
-            || path_is_remote_drive(candidate_path)
-        {
+        if icon_path_is_network(candidate_path) {
             continue;
         }
-        let key = format!("{}|{}", path.to_lowercase(), index);
-        let icon = cache
-            .entry(key)
-            .or_insert_with(|| win_icon::extract_icon_data_url(&path, index))
-            .clone();
+        let stamp = std::fs::metadata(candidate_path)
+            .map(|m| {
+                let modified = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                format!("{}|{}", m.len(), modified)
+            })
+            .unwrap_or_default();
+        let key = format!("{}|{}|{}", path.to_lowercase(), index, stamp);
+        let cached = {
+            let guard = ICON_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            guard.get(&key).cloned()
+        };
+        let icon = match cached {
+            Some(icon) => icon,
+            None => {
+                let icon = win_icon::extract_icon_data_url(&path, index);
+                let mut guard = ICON_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.len() >= 512 {
+                    guard.clear();
+                }
+                guard.insert(key, icon.clone());
+                icon
+            }
+        };
         if icon.is_some() {
             return icon;
         }
@@ -1648,17 +2729,49 @@ fn attach_icons(programs: &mut [Program]) {
     if programs.is_empty() {
         return;
     }
+    // 아이콘 추출이 목록 로딩을 무한히 붙잡지 않게 전체 20초 상한을 둔다.
+    // 시간 안에 못 끝낸 항목은 아이콘 없이(글자 타일) 반환하고,
+    // 남은 스레드는 버려진다(캐시에만 결과를 남길 수 있다).
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, Option<String>)>();
     let chunk = programs.len().div_ceil(8).max(1);
-    std::thread::scope(|scope| {
-        for part in programs.chunks_mut(chunk) {
-            scope.spawn(move || {
-                let mut cache: HashMap<String, Option<String>> = HashMap::new();
-                for program in part.iter_mut() {
-                    program.icon = program_icon(program, &mut cache);
+    let mut offset = 0usize;
+    for part in programs.chunks(chunk) {
+        let owned: Vec<(usize, Program)> = part
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(i, program)| (offset + i, program))
+            .collect();
+        offset += part.len();
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            for (index, program) in &owned {
+                let icon = program_icon(program);
+                if tx.send((*index, icon)).is_err() {
+                    return;
                 }
-            });
+            }
+        });
+    }
+    drop(tx);
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut remaining = programs.len();
+    while remaining > 0 {
+        let wait = deadline.saturating_duration_since(std::time::Instant::now());
+        if wait.is_zero() {
+            break;
         }
-    });
+        match rx.recv_timeout(wait) {
+            Ok((index, icon)) => {
+                if let Some(program) = programs.get_mut(index) {
+                    program.icon = icon;
+                }
+                remaining -= 1;
+            }
+            Err(_) => break,
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -2069,6 +3182,50 @@ mod win_icon {
         Some((width as u32, height as u32, pixels))
     }
 
+    /// RGBA 이미지를 최대 변 max 이하로 줄인다 (알파 가중 평균).
+    fn downscale_rgba(
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        max: u32,
+    ) -> (u32, u32, Vec<u8>) {
+        if width <= max && height <= max {
+            return (width, height, rgba.to_vec());
+        }
+        let scale = max as f64 / width.max(height) as f64;
+        let new_w = ((width as f64 * scale).round() as u32).max(1);
+        let new_h = ((height as f64 * scale).round() as u32).max(1);
+        let mut out = vec![0u8; (new_w * new_h * 4) as usize];
+        for y in 0..new_h {
+            let y0 = (y as f64 / scale) as u32;
+            let y1 = (((y + 1) as f64 / scale).ceil() as u32).min(height).max(y0 + 1);
+            for x in 0..new_w {
+                let x0 = (x as f64 / scale) as u32;
+                let x1 = (((x + 1) as f64 / scale).ceil() as u32).min(width).max(x0 + 1);
+                let (mut r, mut g, mut b, mut a, mut n) = (0u64, 0u64, 0u64, 0u64, 0u64);
+                for sy in y0..y1 {
+                    for sx in x0..x1 {
+                        let i = ((sy * width + sx) * 4) as usize;
+                        let alpha = rgba[i + 3] as u64;
+                        r += rgba[i] as u64 * alpha;
+                        g += rgba[i + 1] as u64 * alpha;
+                        b += rgba[i + 2] as u64 * alpha;
+                        a += alpha;
+                        n += 1;
+                    }
+                }
+                let o = ((y * new_w + x) * 4) as usize;
+                if a > 0 {
+                    out[o] = (r / a) as u8;
+                    out[o + 1] = (g / a) as u8;
+                    out[o + 2] = (b / a) as u8;
+                    out[o + 3] = (a / n.max(1)) as u8;
+                }
+            }
+        }
+        (new_w, new_h, out)
+    }
+
     /// 아이콘 파일에서 PNG data URL을 만든다. 실패하면 None.
     pub fn extract_icon_data_url(path: &str, index: i32) -> Option<String> {
         if !Path::new(path).is_file() {
@@ -2082,12 +3239,34 @@ mod win_icon {
         let hicon = unsafe { extract_hicon(&wide, index, is_ico)? };
         let icon = IconHandle(hicon);
         let (width, height, rgba) = unsafe { icon_pixels(icon.0)? };
+        // 표시 크기에 비해 큰 PNG(무압축 저장)가 목록을 부풀리지 않게
+        // 64px 초과분은 알파 가중 박스 평균으로 줄인다.
+        let (width, height, rgba) = downscale_rgba(width, height, &rgba, 64);
         let png = encode_png_rgba(width, height, &rgba);
         Some(format!("data:image/png;base64,{}", base64_encode(&png)))
     }
 }
 
+/// 시스템 환경변수 이름인지 검사한다. 이런 변수는 실제 환경변수 값을
+/// 믿지 않고 알려진 폴더 API 결과로만 펼친다.
+fn is_system_env_var(var: &str) -> bool {
+    matches!(
+        var.to_lowercase().as_str(),
+        "systemroot" | "windir" | "systemdrive" | "programfiles"
+            | "programfiles(x86)" | "programw6432" | "commonprogramfiles"
+            | "commonprogramfiles(x86)" | "commonprogramw6432" | "programdata"
+            | "allusersprofile" | "userprofile" | "public" | "localappdata"
+            | "appdata" | "temp" | "tmp" | "homedrive" | "homepath" | "path"
+            | "comspec" | "pathext" | "os" | "processor_architecture"
+            | "number_of_processors" | "driverdata" | "psmodulepath"
+    )
+}
+
 /// %ProgramFiles% 같은 환경 변수를 펼친다.
+/// 시스템 변수는 알려진 폴더 API(GetWindowsDirectoryW/
+/// SHGetKnownFolderPath/GetTempPathW)로만 펼치고, 실제 환경변수 값은
+/// 쓰지 않는다. 모르는 시스템 변수는 펼치지 않아 호출 쪽이
+/// "읽을 수 없음"으로 처리하게 한다. 사용자 정의 변수만 환경에서 읽는다.
 fn expand_env(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -2097,9 +3276,40 @@ fn expand_env(s: &str) -> String {
         match after.find('%') {
             Some(end) if end > 0 => {
                 let var = &after[..end];
-                match std::env::var(var) {
-                    Ok(val) => out.push_str(&val),
-                    Err(_) => {
+                let lower = var.to_lowercase();
+                let resolved: Option<String> = match lower.as_str() {
+                    "systemroot" | "windir" => {
+                        Some(windows_root().to_string_lossy().to_string())
+                    }
+                    "systemdrive" => {
+                        let root = windows_root().to_string_lossy().to_string();
+                        root.get(..2).map(|drive| drive.to_string())
+                    }
+                    "commonprogramfiles" => known_folder_for_env("ProgramFiles")
+                        .map(|p| p.join("Common Files").to_string_lossy().to_string()),
+                    "commonprogramfiles(x86)" => {
+                        known_folder_for_env("ProgramFiles(x86)")
+                            .map(|p| p.join("Common Files").to_string_lossy().to_string())
+                    }
+                    "commonprogramw6432" => known_folder_for_env("ProgramW6432")
+                        .map(|p| p.join("Common Files").to_string_lossy().to_string()),
+                    "temp" | "tmp" => {
+                        env_path("TEMP").map(|p| p.to_string_lossy().to_string())
+                    }
+                    "homedrive" => known_folder_for_env("USERPROFILE").and_then(|p| {
+                        p.to_string_lossy().get(..2).map(|d| d.to_string())
+                    }),
+                    "homepath" => known_folder_for_env("USERPROFILE").and_then(|p| {
+                        p.to_string_lossy().get(2..).map(|d| d.to_string())
+                    }),
+                    _ if known_folder_for_env(var).is_some() => known_folder_for_env(var)
+                        .map(|p| p.to_string_lossy().to_string()),
+                    _ if is_system_env_var(var) => None,
+                    _ => std::env::var(var).ok(),
+                };
+                match resolved {
+                    Some(val) => out.push_str(&val),
+                    None => {
                         out.push('%');
                         out.push_str(var);
                         out.push('%');
@@ -2210,45 +3420,82 @@ fn parse_command(cmd: &str) -> (String, Vec<String>) {
         };
     }
 
-    // 따옴표 없는 형태는 먼저 %VAR%를 펼쳐 실제 경로로 경계를 찾는다.
-    // 인자 안 따옴표는 split_args가 그대로 존중한다.
-    let expanded = expand_env(s);
-    let positions = find_exe_positions(&expanded);
-    let boundary_ok = |end: usize| -> bool {
-        expanded[end..]
-            .chars()
-            .next()
-            .map(|c| c.is_whitespace() || c == '/' || c == '-')
-            .unwrap_or(true)
+    // 따옴표 없는 형태: 먼저 원본에서 .exe 경계를 찾고, 인자는 분리한
+    // 뒤에 %VAR%를 확장한다. 먼저 확장하면 변수 값의 공백 때문에
+    // 인자가 쪼개지거나 경계가 어긋난다.
+    // 경계 후보 우선순위:
+    //  1) 확장한 후보가 실제로 존재하는 파일
+    //  2) 뒤가 비었거나 플래그(/, -)로 시작하는 경계 (폴더명의 .exe 제외)
+    //  3) 공백 경계 중 첫 번째
+    let positions = find_exe_positions(s);
+    let boundary_kind = |text: &str, end: usize| -> Option<u8> {
+        match text[end..].chars().next() {
+            None => Some(0),
+            Some(c) if c == '/' || c == '-' => Some(1),
+            Some(c) if c.is_whitespace() => {
+                // 공백 뒤가 플래그/따옴표/끝이면 인자 시작일 가능성이 높다.
+                let rest = text[end..].trim_start();
+                if rest.is_empty()
+                    || rest.starts_with('/')
+                    || rest.starts_with('-')
+                    || rest.starts_with('"')
+                {
+                    Some(1)
+                } else {
+                    Some(2)
+                }
+            }
+            _ => None,
+        }
     };
-    // 1) 실제로 존재하는 exe 파일을 경계로 우선한다.
+    let finish = |exe_raw: &str, rest: &str| -> (String, Vec<String>) {
+        (
+            expand_env(exe_raw.trim()),
+            split_args(rest)
+                .into_iter()
+                .map(|a| expand_env(&a))
+                .collect(),
+        )
+    };
     for &pos in &positions {
         let end = pos + 4;
-        if !boundary_ok(end) {
+        if boundary_kind(s, end).is_none() {
             continue;
         }
-        let candidate = expanded[..end].trim();
-        if Path::new(candidate).is_file() {
-            return (candidate.to_string(), split_args(&expanded[end..]));
+        let candidate = expand_env(s[..end].trim());
+        if Path::new(&candidate).is_file() {
+            return finish(&s[..end], &s[end..]);
         }
     }
-    // 2) 존재하는 파일이 없으면(삭제됨, MsiExec.exe 같은 PATH 이름 등)
-    //    경계가 맞는 첫 .exe에서 나눈다.
-    for &pos in &positions {
-        let end = pos + 4;
-        if boundary_ok(end) {
-            return (
-                expanded[..end].trim().to_string(),
-                split_args(&expanded[end..]),
-            );
+    for wanted in [0u8, 1, 2] {
+        for &pos in &positions {
+            let end = pos + 4;
+            if boundary_kind(s, end) == Some(wanted) {
+                return finish(&s[..end], &s[end..]);
+            }
         }
     }
-    match expanded.split_once(char::is_whitespace) {
-        Some((exe, rest)) => (exe.to_string(), split_args(rest)),
-        None => (expanded, Vec::new()),
+    // 원본에 .exe가 없으면(%VAR% 자체가 실행 파일 등) 확장 후 다시 본다.
+    let expanded = expand_env(s);
+    if expanded != s {
+        let positions = find_exe_positions(&expanded);
+        for wanted in [0u8, 1, 2] {
+            for &pos in &positions {
+                let end = pos + 4;
+                if boundary_kind(&expanded, end) == Some(wanted) {
+                    return (
+                        expanded[..end].trim().to_string(),
+                        split_args(&expanded[end..]),
+                    );
+                }
+            }
+        }
+    }
+    match s.split_once(char::is_whitespace) {
+        Some((exe, rest)) => finish(exe, rest),
+        None => (expand_env(s), Vec::new()),
     }
 }
-
 /// 제품 코드 GUID(`{8-4-4-4-12}` hex) 형태인지 검사한다.
 #[allow(dead_code)]
 fn is_product_code_guid(s: &str) -> bool {
@@ -2272,8 +3519,8 @@ fn is_product_code_guid(s: &str) -> bool {
 fn is_msiexec_command(command: &str) -> bool {
     let (exe, _args) = parse_command(command);
     Path::new(&exe)
-        .file_name()
-        .map(|n| n.to_string_lossy().eq_ignore_ascii_case("msiexec.exe"))
+        .file_stem()
+        .map(|n| n.to_string_lossy().eq_ignore_ascii_case("msiexec"))
         .unwrap_or(false)
 }
 
@@ -2283,8 +3530,8 @@ fn is_msiexec_command(command: &str) -> bool {
 #[allow(dead_code)]
 fn msi_uninstall_guid(exe: &str, args: &[String]) -> Option<String> {
     let exe_name_ok = Path::new(exe)
-        .file_name()
-        .map(|n| n.to_string_lossy().eq_ignore_ascii_case("msiexec.exe"))
+        .file_stem()
+        .map(|n| n.to_string_lossy().eq_ignore_ascii_case("msiexec"))
         .unwrap_or(false);
     if !exe_name_ok {
         return None;
@@ -2293,7 +3540,7 @@ fn msi_uninstall_guid(exe: &str, args: &[String]) -> Option<String> {
     while i < args.len() {
         let arg = &args[i];
         let lower = arg.to_lowercase();
-        for prefix in ["/x", "/uninstall"] {
+        for prefix in ["/x", "-x", "/uninstall", "-uninstall"] {
             if lower == prefix {
                 if let Some(next) = args.get(i + 1) {
                     if is_product_code_guid(next) {
@@ -2301,9 +3548,15 @@ fn msi_uninstall_guid(exe: &str, args: &[String]) -> Option<String> {
                     }
                 }
             } else if let Some(rest) = lower.strip_prefix(prefix) {
-                // 원본에서 GUID 부분만 잘라 대소문자를 보존한다.
-                if rest.starts_with('{') {
-                    let guid = &arg[prefix.len()..];
+                // /x{GUID}, /x={GUID} 형태. 원본에서 GUID 부분만 잘라
+                // 대소문자를 보존한다.
+                let guid_offset = if rest.starts_with('=') {
+                    prefix.len() + 1
+                } else {
+                    prefix.len()
+                };
+                if rest.trim_start_matches('=').starts_with('{') {
+                    let guid = &arg[guid_offset..];
                     if is_product_code_guid(guid) {
                         return Some(guid.to_string());
                     }
@@ -2315,12 +3568,80 @@ fn msi_uninstall_guid(exe: &str, args: &[String]) -> Option<String> {
     None
 }
 
+/// MSI 삭제 인자를 구성한다. /X{GUID}로 바꾸되 원래 인자 중
+/// 로그(/L...), 변환(TRANSFORMS=), 속성(KEY=VALUE) 등은 보존한다.
+/// 조용한 삭제면 UI 수준 인자를 /quiet로 교체한다.
+#[allow(dead_code)]
+fn msi_uninstall_args(args: &[String], guid: &str, quiet: bool) -> Vec<String> {
+    let mut out: Vec<String> = vec![format!("/X{guid}")];
+    let mut has_norestart = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        let lower = arg.to_lowercase();
+        // 삭제/설치 지정과 GUID 인자는 건너뛴다.
+        if matches!(
+            lower.as_str(),
+            "/x" | "-x" | "/uninstall" | "-uninstall" | "/i" | "-i"
+                | "/package" | "-package" | "/a" | "/j" | "/f"
+        ) {
+            if args.get(i + 1).map(|v| is_product_code_guid(v)).unwrap_or(false) {
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        if is_product_code_guid(arg)
+            || ["/x", "-x", "/uninstall", "-uninstall", "/i", "-i", "/package"]
+                .iter()
+                .any(|prefix| {
+                    lower
+                        .strip_prefix(prefix)
+                        .map(|rest| {
+                            rest.trim_start_matches('=').starts_with('{')
+                        })
+                        .unwrap_or(false)
+                })
+        {
+            i += 1;
+            continue;
+        }
+        // UI 수준 인자: 조용한 삭제면 /quiet 하나로 교체한다.
+        if lower == "/quiet"
+            || lower == "/passive"
+            || lower.starts_with("/q")
+            || lower.starts_with("-q")
+        {
+            i += 1;
+            continue;
+        }
+        if lower == "/norestart" || lower == "/forcerestart" {
+            has_norestart = true;
+            if lower == "/forcerestart" {
+                i += 1;
+                continue;
+            }
+        }
+        out.push(arg.clone());
+        i += 1;
+    }
+    if quiet {
+        out.push("/quiet".to_string());
+    }
+    if !has_norestart {
+        out.push("/norestart".to_string());
+    }
+    out
+}
+
 /// 삭제 명령 실행 실패 구분. 조용한 삭제 폴백은 실행 자체 실패(Spawn)일 때만
 /// 하고, 종료 코드 실패나 타임아웃에서는 일반 삭제를 다시 실행하지 않는다.
 #[cfg(windows)]
 enum UninstallRunError {
-    /// spawn 자체가 실패 (파일 없음, 740 승격 시작 실패 등)
+    /// spawn 자체가 실패 (파일 없음, 승격 시작 실패 등)
     Spawn(String),
+    /// 사용자가 UAC 승인을 취소함 (일반 삭제로 다시 시도하지 않는다)
+    ElevationCancelled(String),
     /// 30분 타임아웃으로 중단
     Timeout(String),
 }
@@ -2330,13 +3651,14 @@ impl UninstallRunError {
     fn message(&self) -> &str {
         match self {
             UninstallRunError::Spawn(message) => message,
+            UninstallRunError::ElevationCancelled(message) => message,
             UninstallRunError::Timeout(message) => message,
         }
     }
 }
 
-/// 자식 프로세스가 끝날 때까지 기다린다. 타임아웃이면 직접 자식만 kill한다
-/// (손자 프로세스는 남을 수 있다).
+/// 자식 프로세스가 끝날 때까지 기다린다. 타임아웃이면 프로세스
+/// 트리 전체를 종료한다.
 #[cfg(windows)]
 fn wait_child_timeout(
     child: &mut std::process::Child,
@@ -2349,6 +3671,7 @@ fn wait_child_timeout(
             Ok(Some(status)) => return Ok(status.code()),
             Ok(None) => {
                 if std::time::Instant::now() >= deadline {
+                    kill_process_tree(child.id());
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(UninstallRunError::Timeout(format!(
@@ -2369,12 +3692,17 @@ fn wait_child_timeout(
 }
 
 /// Windows 명령줄 규칙으로 인자 하나를 인용한다 (승격 실행 인자 전달용).
-#[cfg(windows)]
 fn quote_windows_arg(arg: &str) -> String {
     if !arg.is_empty()
-        && !arg
-            .chars()
-            .any(|c| c == ' ' || c == '\t' || c == '"')
+        && !arg.chars().any(|c| {
+            c == ' '
+                || c == '\t'
+                || c == '\n'
+                || c == '\r'
+                || c == '\u{000b}'
+                || c == '\u{000c}'
+                || c == '"'
+        })
     {
         return arg.to_string();
     }
@@ -2406,6 +3734,33 @@ fn quote_windows_arg(arg: &str) -> String {
     out
 }
 
+/// NSIS 제거 프로그램인지 판정한다. 실행 파일 안의 Nullsoft 서명을
+/// 우선 보고, 없으면 Uninstall.exe + /S 조합으로 본다.
+/// Inno Setup(unins000.exe /SILENT)과 혼동하지 않는다.
+#[cfg(windows)]
+fn is_nsis_uninstaller(exe_path: &str, args: &[String]) -> bool {
+    if args.iter().any(|a| a.to_lowercase().starts_with("_?=")) {
+        return true;
+    }
+    let path = Path::new(exe_path);
+    if path.is_file() && !is_unc_path(path) {
+        if let Ok(bytes) = std::fs::read(path) {
+            let head = &bytes[..bytes.len().min(8 * 1024 * 1024)];
+            let contains = |needle: &[u8]| {
+                head.windows(needle.len()).any(|w| w == needle)
+            };
+            if contains(b"Nullsoft Install System") || contains(b"NullsoftInst") {
+                return true;
+            }
+        }
+    }
+    let stem = path
+        .file_stem()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    stem == "uninstall" && args.iter().any(|a| a.eq_ignore_ascii_case("/S"))
+}
+
 /// 삭제 명령 하나를 실행하고 종료 코드를 돌려준다.
 /// - MSI 삭제(/X{GUID}, /uninstall {GUID})만 `/X{GUID}`(+조용하면
 ///   `/quiet /norestart`)로 구성한다. /package, /f, /I 등은 일반 실행.
@@ -2415,44 +3770,92 @@ fn quote_windows_arg(arg: &str) -> String {
 fn run_uninstall_command(
     command: &str,
     quiet: bool,
+    install_location: &str,
 ) -> Result<Option<i32>, UninstallRunError> {
     const UNINSTALL_TIMEOUT_SECS: u64 = 30 * 60;
     let (exe, args) = parse_command(command);
-    // 경로 없는 시스템 실행 파일은 System32 절대 경로로 바꿔 PATH 탐색을 피한다.
+    // 맨 이름/상대 경로 실행 파일은 PATH/현재 폴더 탐색에 맡기지 않는다.
+    // System32에 있거나 설치 폴더 안에서 찾을 수 있을 때만 실행한다.
     let exe_path = if !exe.contains('\\') && !exe.contains('/') {
         let lower = exe.to_lowercase();
-        if matches!(
-            lower.as_str(),
-            "msiexec.exe" | "rundll32.exe" | "regsvr32.exe"
-        ) {
-            system32_exe(&lower).to_string_lossy().to_string()
+        let system_candidate = system32_exe(&lower);
+        if system_candidate.is_file() {
+            system_candidate.to_string_lossy().to_string()
+        } else if let Some(install) = sanitized_install_location(install_location) {
+            let candidate = install.join(&exe);
+            if candidate.is_file() && !icon_path_is_network(&candidate) {
+                candidate.to_string_lossy().to_string()
+            } else {
+                return Err(UninstallRunError::Spawn(format!(
+                    "삭제 프로그램 위치를 확인할 수 없어 실행하지 않았어요: {exe}"
+                )));
+            }
         } else {
-            exe.clone()
+            return Err(UninstallRunError::Spawn(format!(
+                "삭제 프로그램 위치를 확인할 수 없어 실행하지 않았어요: {exe}"
+            )));
+        }
+    } else if !is_absolute_windows_path(Path::new(&exe)) && !is_unc_path(Path::new(&exe)) {
+        // 상대 경로는 설치 폴더 기준으로만 해석한다.
+        match sanitized_install_location(install_location) {
+            Some(install) => {
+                let candidate = install.join(&exe);
+                if candidate.is_file() && !icon_path_is_network(&candidate) {
+                    candidate.to_string_lossy().to_string()
+                } else {
+                    return Err(UninstallRunError::Spawn(format!(
+                        "삭제 프로그램 위치를 확인할 수 없어 실행하지 않았어요: {exe}"
+                    )));
+                }
+            }
+            None => {
+                return Err(UninstallRunError::Spawn(format!(
+                    "삭제 프로그램 위치를 확인할 수 없어 실행하지 않았어요: {exe}"
+                )));
+            }
         }
     } else {
         exe.clone()
     };
-    let args: Vec<String> = match msi_uninstall_guid(&exe, &args) {
-        Some(guid) => {
-            let mut normalized = vec![format!("/X{guid}")];
-            if quiet {
-                normalized.push("/quiet".to_string());
-            }
-            normalized.push("/norestart".to_string());
-            normalized
-        }
+    let mut args: Vec<String> = match msi_uninstall_guid(&exe, &args) {
+        Some(guid) => msi_uninstall_args(&args, &guid, quiet),
         None => args,
     };
+    // NSIS 제거 프로그램은 기본적으로 임시 폴더로 복사돼 자식 프로세스로
+    // 넘어가므로, _?=<설치 폴더>를 마지막 인자로 붙여 동기 실행한다.
+    if is_nsis_uninstaller(&exe_path, &args)
+        && !args.iter().any(|a| a.to_lowercase().starts_with("_?="))
+    {
+        let exe_parent = Path::new(&exe_path)
+            .parent()
+            .map(|p| p.to_path_buf());
+        let install = sanitized_install_location(install_location)
+            .filter(|dir| {
+                exe_parent
+                    .as_ref()
+                    .map(|parent| path_is_within(parent, dir))
+                    .unwrap_or(false)
+            })
+            .or_else(|| {
+                exe_parent.filter(|parent| {
+                    is_absolute_windows_path(parent)
+                        && !is_unc_path(parent)
+                        && !shared_parent_paths()
+                            .iter()
+                            .any(|shared| paths_equal_for_compare(parent, shared))
+                })
+            });
+        if let Some(install) = install {
+            args.push(format!("_?={}", install.to_string_lossy()));
+        }
+    }
 
     match std::process::Command::new(&exe_path).args(&args).spawn() {
         Ok(mut child) => wait_child_timeout(&mut child, UNINSTALL_TIMEOUT_SECS),
         Err(e) if e.raw_os_error() == Some(740) => {
             // 관리자 권한 필요: 권한 상승(UAC)으로 다시 실행한다.
-            // 인자는 Windows 규칙으로 인용해 하나의 문자열로 넘기고,
-            // PowerShell 문자열은 작은따옴표 이스케이프로 안전하게 감싼다.
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let esc = |v: &str| v.replace('\'', "''");
+            // 경로는 환경변수로, 인자는 Windows 규칙으로 인용한 문자열로
+            // 넘긴다. UAC 취소와 그 외 승격 실패를 마커로 구분한다.
             let arg_string = args
                 .iter()
                 .map(|a| quote_windows_arg(a))
@@ -2460,26 +3863,45 @@ fn run_uninstall_command(
                 .join(" ");
             let script = if arg_string.is_empty() {
                 format!(
-                    "try {{ $p = Start-Process -FilePath '{}' -Verb RunAs -Wait -PassThru; \
-                     $p.WaitForExit(); exit $p.ExitCode }} catch {{ exit 1223 }}",
-                    esc(&exe_path)
+                    "try {{ $p = Start-Process -FilePath $env:DOHWA_ELEV_EXE -Verb RunAs -Wait -PassThru; \
+                     $p.WaitForExit(); exit $p.ExitCode }} {PS_ELEVATION_CATCH}"
                 )
             } else {
                 format!(
-                    "try {{ $p = Start-Process -FilePath '{}' -ArgumentList '{}' -Verb RunAs -Wait -PassThru; \
-                     $p.WaitForExit(); exit $p.ExitCode }} catch {{ exit 1223 }}",
-                    esc(&exe_path),
-                    esc(&arg_string)
+                    "try {{ $p = Start-Process -FilePath $env:DOHWA_ELEV_EXE -ArgumentList $env:DOHWA_ELEV_ARGS -Verb RunAs -Wait -PassThru; \
+                     $p.WaitForExit(); exit $p.ExitCode }} {PS_ELEVATION_CATCH}"
                 )
             };
-            let mut child = std::process::Command::new(powershell_exe())
-                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
-                .map_err(|e| {
-                    UninstallRunError::Spawn(format!("삭제 프로그램 실행 실패: {e}"))
-                })?;
-            wait_child_timeout(&mut child, UNINSTALL_TIMEOUT_SECS)
+            match run_powershell_timeout_code(
+                &script,
+                UNINSTALL_TIMEOUT_SECS,
+                &[
+                    ("DOHWA_ELEV_EXE", exe_path.as_str()),
+                    ("DOHWA_ELEV_ARGS", arg_string.as_str()),
+                ],
+            ) {
+                Ok((_ok, code, stdout, _stderr)) => {
+                    if is_uac_cancelled(&stdout) {
+                        Err(UninstallRunError::ElevationCancelled(
+                            "관리자 권한 승인이 취소돼 삭제를 중단했어요.".into(),
+                        ))
+                    } else if let Some(message) = elevation_failure_message(&stdout) {
+                        Err(UninstallRunError::Spawn(message))
+                    } else {
+                        Ok(code)
+                    }
+                }
+                Err(e) if e.contains("초 안에 끝나지 않아") => {
+                    Err(UninstallRunError::Timeout(format!(
+                        "삭제 프로그램이 {}분 안에 끝나지 않아 중단했어요. \
+                         자식 프로세스가 남아 있을 수 있으니 확인해주세요.",
+                        UNINSTALL_TIMEOUT_SECS / 60
+                    )))
+                }
+                Err(e) => Err(UninstallRunError::Spawn(format!(
+                    "삭제 프로그램 실행 실패: {e}"
+                ))),
+            }
         }
         Err(e) => Err(UninstallRunError::Spawn(format!(
             "삭제 프로그램 실행 실패: {e}"
@@ -2502,18 +3924,12 @@ fn uninstall_program_impl(id: &str, quiet: bool) -> Result<UninstallResult, Stri
     let key = hive
         .open_subkey(path)
         .map_err(|_| "이미 삭제됐거나 찾을 수 없는 프로그램이에요.".to_string())?;
-    let get_u32 = |name: &str| -> Option<u32> {
-        key.get_value::<u32, _>(name).ok().or_else(|| {
-            key.get_value::<String, _>(name)
-                .ok()
-                .and_then(|s| s.trim().parse::<u32>().ok())
-        })
-    };
+    let get_u64 = |name: &str| -> Option<u64> { reg_value_to_u64(&key, name) };
     // 시스템 구성요소이거나 제거 불가로 표시된 항목은 삭제하지 않는다.
-    if get_u32("SystemComponent") == Some(1) {
+    if get_u64("SystemComponent").map(|v| v != 0).unwrap_or(false) {
         return Err("Windows 시스템 구성요소라 삭제할 수 없어요.".into());
     }
-    if get_u32("NoRemove") == Some(1) {
+    if get_u64("NoRemove").map(|v| v != 0).unwrap_or(false) {
         return Err("제거할 수 없는 프로그램으로 표시돼 있어요.".into());
     }
     let uninstall_string: String = key
@@ -2522,11 +3938,14 @@ fn uninstall_program_impl(id: &str, quiet: bool) -> Result<UninstallResult, Stri
     let quiet_string: String = key
         .get_value::<String, _>("QuietUninstallString")
         .unwrap_or_default();
+    let install_location: String = key
+        .get_value::<String, _>("InstallLocation")
+        .unwrap_or_default();
     drop(key);
 
     let mut note = String::new();
     let use_quiet = quiet && !quiet_string.trim().is_empty();
-    let command = if use_quiet {
+    let mut command = if use_quiet {
         quiet_string.trim().to_string()
     } else {
         if quiet {
@@ -2538,30 +3957,57 @@ fn uninstall_program_impl(id: &str, quiet: bool) -> Result<UninstallResult, Stri
         return Err("삭제 명령이 등록되지 않은 프로그램이에요.".into());
     }
 
-    let exit_code = match run_uninstall_command(&command, quiet) {
+    let mut exit_code = match run_uninstall_command(&command, quiet, &install_location) {
         Ok(code) => code,
         Err(UninstallRunError::Spawn(message)) => {
-            // 조용한 삭제 명령 자체가 실행되지 않을 때만 일반 삭제로 다시 시도한다.
-            // 종료 코드 실패/타임아웃에서는 재실행하지 않는다.
+            // 조용한 삭제 명령 자체가 실행되지 않으면 일반 삭제로 다시 시도한다.
+            // 종료 코드 실패는 아래에서 등록 잔존을 확인한 뒤 검토한다.
             if use_quiet
                 && !uninstall_string.trim().is_empty()
                 && uninstall_string.trim() != command
             {
                 note = "조용한 삭제가 안 돼서 일반 삭제로 다시 실행했어요. ".to_string();
-                run_uninstall_command(uninstall_string.trim(), false)
+                run_uninstall_command(uninstall_string.trim(), false, &install_location)
                     .map_err(|e| e.message().to_string())?
             } else {
                 return Err(message);
             }
         }
+        // UAC 취소는 사용자 결정이라 일반 삭제로 다시 시도하지 않는다.
+        Err(UninstallRunError::ElevationCancelled(_)) => Some(1223),
         Err(UninstallRunError::Timeout(message)) => return Err(message),
     };
 
+    // 조용한 삭제가 종료 코드 실패로 끝났고(승격 재시도 포함) 등록이
+    // 그대로 남아 있으면, 취소/진행 중 충돌이 아닌 경우에 한해 일반
+    // 삭제로 한 번 더 검토한다. 이미 지워졌으면 재실행하지 않는다.
+    if use_quiet
+        && matches!(exit_code, Some(code) if !matches!(code, 0 | 3010 | 1641 | 1223 | 1602 | 1605 | 1618))
+        && !uninstall_string.trim().is_empty()
+        && uninstall_string.trim() != command
+        && hive.open_subkey(path).is_ok()
+    {
+        note = format!(
+            "조용한 삭제가 실패해서(종료 코드 {}) 일반 삭제로 다시 실행했어요. ",
+            exit_code.unwrap_or(-1)
+        );
+        command = uninstall_string.trim().to_string();
+        exit_code = match run_uninstall_command(&command, false, &install_location) {
+            Ok(code) => code,
+            Err(UninstallRunError::ElevationCancelled(_)) => Some(1223),
+            Err(e) => return Err(e.message().to_string()),
+        };
+    }
+
     // 자식 프로세스로 위임하는 제거 프로그램은 종료 직후에도 키가 남아 있을 수
-    // 있어, 성공 종료 시 짧게 기다리며 키가 사라지는지 재확인한다.
+    // 있어, 성공 종료 시 키가 사라지는지 재확인한다. NSIS는 동기 실행
+    // (_?=)을 붙였어도 최대 60초까지 키 소멸을 기다린다.
+    let (command_exe, command_args) = parse_command(&command);
+    let nsis = is_nsis_uninstaller(&command_exe, &command_args);
     let mut still_registered = hive.open_subkey(path).is_ok();
     if still_registered && matches!(exit_code, Some(0) | Some(3010) | Some(1641)) {
-        for _ in 0..20 {
+        let wait_rounds = if nsis { 120 } else { 20 };
+        for _ in 0..wait_rounds {
             std::thread::sleep(std::time::Duration::from_millis(500));
             still_registered = hive.open_subkey(path).is_ok();
             if !still_registered {
@@ -2572,10 +4018,22 @@ fn uninstall_program_impl(id: &str, quiet: bool) -> Result<UninstallResult, Stri
 
     let (success, reboot_required, message) = match exit_code {
         Some(0) => (true, false, "삭제가 끝났어요.".to_string()),
-        Some(3010) | Some(1641) => (
+        // 3010: 재부팅 필요, 1641: 재부팅이 이미 시작됨 (둘 다 성공)
+        Some(3010) => (
             true,
             true,
             "삭제가 끝났어요. 재부팅이 필요해요.".to_string(),
+        ),
+        Some(1641) => (
+            true,
+            true,
+            "삭제가 끝났고 재부팅이 시작됐어요.".to_string(),
+        ),
+        // 1605: 이미 없는 제품 (MSI) — 이미 삭제된 것으로 본다.
+        Some(1605) => (
+            true,
+            false,
+            "이미 삭제됐거나 등록되지 않은 프로그램이에요.".to_string(),
         ),
         Some(1223) => (
             false,
@@ -2595,17 +4053,36 @@ fn uninstall_program_impl(id: &str, quiet: bool) -> Result<UninstallResult, Stri
         ),
         None => (false, false, "삭제 결과를 확인하지 못했어요.".to_string()),
     };
-    let message = if success && still_registered {
-        format!("{message} 다만 레지스트리 항목이 아직 남아 있어요.")
-    } else {
-        message
-    };
+    // NSIS가 성공 종료했는데도 키가 남아 있으면 완료로 보지 않고
+    // 진행 중/미확인으로 반환한다 (자식 프로세스가 아직 지우는 중일 수 있음).
+    let (success, in_progress, unconfirmed, message) =
+        if success && still_registered && nsis {
+            (
+                false,
+                true,
+                true,
+                "삭제가 진행 중이거나 결과를 확인하지 못했어요. \
+                 잠시 후 목록을 새로고침해 확인해주세요."
+                    .to_string(),
+            )
+        } else if success && still_registered {
+            (
+                success,
+                false,
+                true,
+                format!("{message} 다만 레지스트리 항목이 아직 남아 있어요."),
+            )
+        } else {
+            (success, false, false, message)
+        };
 
     Ok(UninstallResult {
         success,
         exit_code,
         reboot_required,
         still_registered,
+        in_progress,
+        unconfirmed,
         message: format!("{note}{message}"),
     })
 }
@@ -2626,13 +4103,30 @@ async fn uninstall_program(id: String, quiet: bool) -> Result<UninstallResult, S
 // 잔여 항목 검사
 // ---------------------------------------------------------------------------
 
-/// 비교용으로 소문자화하고 영문/숫자/한글만 남긴다.
+/// 비교용으로 소문자화한다. '+'/'#'는 이름 구분자로 유지하고
+/// (Notepad++ != Notepad, C# != C), 공백/밑줄/하이픈은 구분자 '_'로
+/// 남겨 "My App"과 "MyApp"을 같은 이름으로 오인하지 않는다.
 fn normalize(s: &str) -> String {
-    // '+'/'#'는 이름 구분자로 유지한다 (Notepad++ != Notepad, C# != C).
-    s.chars()
-        .filter(|c| c.is_alphanumeric() || *c == '+' || *c == '#')
-        .flat_map(|c| c.to_lowercase())
-        .collect()
+    let mut out = String::new();
+    for c in s.chars() {
+        if c.is_alphanumeric() || c == '+' || c == '#' {
+            out.extend(c.to_lowercase());
+        } else if (c.is_whitespace() || c == '_' || c == '-')
+            && !out.is_empty()
+            && !out.ends_with('_')
+        {
+            out.push('_');
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    out
+}
+
+/// 구분자를 모두 제거한 형태 (붙여 쓴 이름과의 경계 매칭용).
+fn normalize_compact(s: &str) -> String {
+    normalize(s).replace('_', "")
 }
 
 /// 이름/게시자를 토큰으로 나눈다. '+'/'#'는 토큰 안에 남긴다.
@@ -2817,6 +4311,10 @@ fn is_generic_name(s: &str) -> bool {
         "digital",
     ];
     let n = normalize(s);
+    // C++/F#처럼 +/#가 붙은 짧은 이름은 그 자체로 구분되는 이름이다.
+    if n.contains(['+', '#']) && alnum_count(&n) >= 1 {
+        return false;
+    }
     // OBS처럼 3자 이름은 정확 일치만 허용한다(name_boundary_match가 토큰
     // 정확 일치를 요구). 2자 이하만 일반명으로 본다.
     alnum_count(&n) < 3 || GENERIC.contains(&n.trim_matches(|c| c == '+' || c == '#'))
@@ -2829,12 +4327,61 @@ fn downgrade(confidence: &str) -> &'static str {
     }
 }
 
+/// 시스템 폴더 경로를 알려진 폴더 API로 얻는다.
+/// TEMP/TMP는 GetTempPathW, OneDrive류만 사용자 설정이라 환경변수를
+/// 쓰되 절대 로컬 경로일 때만 인정한다. 그 외 환경변수 폴백은 없다.
 fn env_path(var: &str) -> Option<PathBuf> {
-    std::env::var_os(var).map(PathBuf::from).filter(|p| !p.as_os_str().is_empty())
+    match var.to_lowercase().as_str() {
+        "temp" | "tmp" => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::ffi::OsStringExt;
+                #[link(name = "kernel32")]
+                extern "system" {
+                    fn GetTempPathW(buffer_length: u32, buffer: *mut u16) -> u32;
+                }
+                let mut buffer = vec![0u16; 32768];
+                let len = unsafe {
+                    GetTempPathW(buffer.len() as u32, buffer.as_mut_ptr())
+                } as usize;
+                if len == 0 || len >= buffer.len() {
+                    return None;
+                }
+                buffer.truncate(len);
+                let path = PathBuf::from(std::ffi::OsString::from_wide(&buffer));
+                if is_absolute_windows_path(&path) && !is_unc_path(&path) {
+                    Some(path)
+                } else {
+                    None
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                Some(std::env::temp_dir())
+            }
+        }
+        "onedrive" | "onedriveconsumer" | "onedrivecommercial" => {
+            let path = PathBuf::from(std::env::var_os(var)?);
+            if is_absolute_windows_path(&path)
+                && !is_unc_path(&path)
+                && !is_device_path(&path)
+            {
+                Some(path)
+            } else {
+                None
+            }
+        }
+        _ => known_folder_for_env(var),
+    }
 }
 
-/// 폴더 크기를 KB로 잰다. 항목이 너무 많으면 중간에 멈추고 None을 반환한다.
+/// 폴더 크기를 KB로 잰다. 링크(심볼릭/정션)는 따라가지 않아 순환을 막고,
+/// 네트워크 경로는 재지 않는다. 항목 상한에 닿으면 그때까지의 부분합을
+/// 반환한다(실제보다 작을 수 있음).
 fn dir_size_kb(path: &Path) -> Option<u64> {
+    if is_unc_path(path) || path_is_remote_drive(path) {
+        return None;
+    }
     let mut total: u64 = 0;
     let mut count: usize = 0;
     let mut stack = vec![path.to_path_buf()];
@@ -2845,13 +4392,18 @@ fn dir_size_kb(path: &Path) -> Option<u64> {
         for entry in entries.filter_map(|e| e.ok()) {
             count += 1;
             if count > 20_000 {
-                return None;
+                return Some(total / 1024);
             }
-            let Ok(meta) = entry.metadata() else { continue };
-            if meta.is_dir() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() {
                 stack.push(entry.path());
-            } else {
-                total += meta.len();
+            } else if let Ok(meta) = entry.metadata() {
+                total = total.saturating_add(meta.len());
             }
         }
     }
@@ -2859,7 +4411,10 @@ fn dir_size_kb(path: &Path) -> Option<u64> {
 }
 
 fn leftover_size_kb(path: &Path) -> Option<u64> {
-    let meta = std::fs::metadata(path).ok()?;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() {
+        return Some(0);
+    }
     if meta.is_dir() {
         dir_size_kb(path)
     } else {
@@ -2875,21 +4430,54 @@ fn confidence_rank(confidence: &str) -> u8 {
     }
 }
 
-fn push_leftover(list: &mut Vec<Leftover>, seen: &mut HashSet<String>, item: Leftover) {
+thread_local! {
+    /// 검사 카테고리별 실패/상한 경고. 카테고리 스레드 안에서 모으고
+    /// scan_leftovers_impl이 회수해 scan-warning 항목으로 표시한다.
+    /// 빈 결과와 검사 실패를 구분하기 위한 것이다.
+    static SCAN_WARNINGS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn note_scan_warning(message: impl Into<String>) {
+    let message = message.into();
+    SCAN_WARNINGS.with(|warnings| {
+        let mut warnings = warnings.borrow_mut();
+        if !warnings.contains(&message) && warnings.len() < 20 {
+            warnings.push(message);
+        }
+    });
+}
+
+fn take_scan_warnings() -> Vec<String> {
+    SCAN_WARNINGS.with(|warnings| std::mem::take(&mut *warnings.borrow_mut()))
+}
+
+/// 카테고리당 잔여 항목 상한. 넘으면 조용히 자르지 않고 경고를 남긴다.
+const SCAN_CATEGORY_CAP: usize = 500;
+
+fn push_leftover(
+    list: &mut Vec<Leftover>,
+    seen: &mut HashMap<String, usize>,
+    item: Leftover,
+) {
     let key = format!("{}|{}", item.kind, item.path.to_lowercase());
-    if seen.insert(key.clone()) {
-        list.push(item);
+    if let Some(&index) = seen.get(&key) {
+        // 병합 시 같은 항목은 높은 신뢰도 쪽을 유지한다.
+        if confidence_rank(&item.confidence)
+            > confidence_rank(&list[index].confidence)
+        {
+            list[index] = item;
+        }
         return;
     }
-    // 병합 시 같은 항목은 높은 신뢰도 쪽을 유지한다.
-    if let Some(existing) = list
-        .iter_mut()
-        .find(|i| format!("{}|{}", i.kind, i.path.to_lowercase()) == key)
-    {
-        if confidence_rank(&item.confidence) > confidence_rank(&existing.confidence) {
-            *existing = item;
-        }
+    if list.len() >= SCAN_CATEGORY_CAP {
+        note_scan_warning(format!(
+            "검사 항목이 카테고리 상한({SCAN_CATEGORY_CAP}개)을 넘어 일부를 표시하지 않았어요."
+        ));
+        return;
     }
+    seen.insert(key, list.len());
+    list.push(item);
 }
 
 /// 레지스트리 값 이름을 경로 문자열에 넣을 때 쓰는 인코딩.
@@ -2977,27 +4565,49 @@ fn shared_parent_paths() -> Vec<PathBuf> {
     out
 }
 
-/// 설치 위치 문자열을 검증해 설치 폴더로 쓸 수 있을 때만 돌려준다.
-/// 공유 부모/루트/UNC/장치 경로는 설치 폴더로 취급하지 않는다.
-fn sanitized_install_location(raw: &str) -> Option<PathBuf> {
+/// 설치 위치 문자열을 경로 매칭용으로 검증한다.
+/// 절대 경로(드라이브 절대 또는 UNC)만 허용하고 상대/드라이브 상대/
+/// 루트 상대/장치 경로와 공유 부모 자체, 드라이브/공유 루트는 거부한다.
+/// UNC 설치 경로는 매칭 전용이며 삭제 후보 폴더로는 쓰지 않는다.
+fn install_location_for_matching(raw: &str) -> Option<PathBuf> {
     let cleaned = raw.trim().trim_matches('"').trim();
     if cleaned.is_empty() {
         return None;
     }
-    let path = PathBuf::from(expand_env(cleaned));
-    if is_unc_path(&path) || is_device_path(&path) {
+    let expanded = expand_env(cleaned);
+    if expanded.contains('%') {
+        return None; // 펼치지 못한 변수가 남으면 확인할 수 없음
+    }
+    let path = PathBuf::from(&expanded);
+    if is_device_path(&path) || !is_absolute_windows_path(&path) {
         return None;
     }
-    // 드라이브 루트(C:\\)나 상대 경로는 설치 폴더가 아니다.
     let norm = normalize_path_for_compare(&path);
-    if norm.len() <= 3 || !norm.contains('\\') {
-        return None;
-    }
-    // C:\App 처럼 한 단계 폴더는 허용하되, 공유 부모 자체는 거부한다.
-    for shared in shared_parent_paths() {
-        if normalize_path_for_compare(&shared) == norm {
+    // 드라이브 루트(c:\)나 UNC 공유 루트(\\서버\공유)는 설치 폴더가 아니다.
+    let components: Vec<&str> = norm.split('\\').filter(|c| !c.is_empty()).collect();
+    if is_unc_path(&path) {
+        if components.len() < 3 {
             return None;
         }
+    } else if components.len() < 2 {
+        return None;
+    }
+    // 공유 부모 자체는 거부한다 (canonicalize 비교 포함).
+    for shared in shared_parent_paths() {
+        if paths_equal_for_compare(&path, &shared) {
+            return None;
+        }
+    }
+    // 정규화된 경로로 돌려준다 (./.. 해소).
+    Some(PathBuf::from(norm))
+}
+
+/// 삭제 후보/프로세스 종료 대상으로 쓸 수 있는 로컬 설치 폴더만 돌려준다.
+/// UNC 설치 경로는 매칭 전용이라 여기서 제외한다.
+fn sanitized_install_location(raw: &str) -> Option<PathBuf> {
+    let path = install_location_for_matching(raw)?;
+    if is_unc_path(&path) {
+        return None;
     }
     Some(path)
 }
@@ -3006,30 +4616,125 @@ fn install_dir(query: &LeftoverQuery) -> Option<PathBuf> {
     sanitized_install_location(&query.install_location)
 }
 
-/// 명령 문자열에서 실제 실행 파일 경로만 뽑아 설치 폴더 안인지 본다.
-/// 인자에 설치 경로가 언급만 된 경우는 매칭하지 않는다.
-/// rundll32/regsvr32처럼 호스트가 DLL을 여는 경우에만 첫 경로 인자를 본다.
-fn command_exe_in_install(data: &str, install: &Path) -> bool {
-    let cleaned = data.trim().trim_start_matches(r"\??\");
-    if cleaned.is_empty() {
-        return false;
+/// 경로 매칭용 설치 폴더 (UNC 포함).
+fn install_dir_for_matching(query: &LeftoverQuery) -> Option<PathBuf> {
+    install_location_for_matching(&query.install_location)
+}
+
+/// 다른 프로그램들의 설치 위치 목록 (공유 부모 판정용, 한 번만 읽어 캐시).
+/// (프로그램 id 소문자, 정규화 이름, 정규화 게시자, 설치 위치)
+#[cfg(windows)]
+fn other_install_locations() -> Vec<(String, String, String, PathBuf)> {
+    static CACHE: std::sync::Mutex<Option<Vec<(String, String, String, PathBuf)>>> =
+        std::sync::Mutex::new(None);
+    {
+        let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = guard.as_ref() {
+            return cached.clone();
+        }
     }
-    let (exe, args) = parse_command(cleaned);
-    let exe_path = PathBuf::from(expand_env(exe.trim().trim_matches('"')));
-    if path_is_within(&exe_path, install) {
+    let mut out = Vec::new();
+    let mut read_failed = false;
+    for (hive, root) in UNINSTALL_ROOTS {
+        match read_uninstall_root_checked(hive, root) {
+            Ok(programs) => {
+                for program in programs {
+                    if let Some(location) =
+                        install_location_for_matching(&program.install_location)
+                    {
+                        out.push((
+                            program.id.to_lowercase(),
+                            normalize(&program.name),
+                            normalize(&program.publisher),
+                            location,
+                        ));
+                    }
+                }
+            }
+            // 읽기 실패 결과를 캐시하면 공유 폴더 판정이 계속 비게 된다.
+            Err(_) => read_failed = true,
+        }
+    }
+    if !read_failed {
+        let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(out.clone());
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn other_install_locations() -> Vec<(String, String, String, PathBuf)> {
+    Vec::new()
+}
+
+/// 설치 폴더가 다른 프로그램의 설치 위치를 포함하거나(같거나 상위)
+/// 다른 프로그램과 공유되는지 검사한다. 그런 폴더는 통째로 지우거나
+/// 그 아래 프로세스를 일괄 종료하면 안 된다.
+fn install_contains_other_program(
+    install: &Path,
+    query: Option<&LeftoverQuery>,
+) -> bool {
+    let query_id = query
+        .and_then(|q| q.id.as_deref())
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    let query_name = query.map(|q| normalize(&q.name)).unwrap_or_default();
+    let query_publisher = query
+        .map(|q| normalize(&q.publisher))
+        .unwrap_or_default();
+    other_install_locations().iter().any(|(id, name, publisher, location)| {
+        if !query_id.is_empty() && *id == query_id {
+            return false;
+        }
+        // 같은 프로그램의 중복 등록(32/64비트 등)은 다른 프로그램이 아니다.
+        if !query_name.is_empty()
+            && *name == query_name
+            && *publisher == query_publisher
+            && paths_equal_for_compare(location, install)
+        {
+            return false;
+        }
+        path_is_within(location, install)
+    })
+}
+
+/// 설치 폴더 자체를 프로그램 폴더로 볼 근거가 있는지 검사한다.
+/// 폴더 이름 일치(프로그램/게시자/핵심 토큰), 제거 프로그램/아이콘
+/// 경로가 폴더 안, 또는 폴더 바로 아래 실행 파일 존재 중 하나가 필요하다.
+fn install_folder_has_evidence(query: &LeftoverQuery, install: &Path) -> bool {
+    let folder_name = install
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let folder_norm = normalize(&folder_name);
+    let name_norm = normalize(&query.name);
+    let publisher_norm = normalize(&query.publisher);
+    if !folder_norm.is_empty()
+        && (folder_norm == name_norm
+            || folder_norm == publisher_norm
+            || name_boundary_match(&folder_name, &name_norm)
+            || name_token_match(&folder_name, &significant_name_tokens(&query.name)))
+    {
         return true;
     }
-    let exe_name = exe_path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    if matches!(exe_name.as_str(), "rundll32.exe" | "regsvr32.exe") {
-        for arg in &args {
-            // "C:\App\file.dll,EntryPoint" 형태에서 DLL 경로만 취한다.
-            let candidate = arg.split(',').next().unwrap_or(arg).trim().trim_matches('"');
-            if candidate.contains('\\') || candidate.contains('/') {
-                let p = PathBuf::from(expand_env(candidate));
-                if path_is_within(&p, install) {
+    for command in [&query.uninstall_string, &query.display_icon] {
+        if !command.trim().is_empty() && command_exe_in_install(command, install) {
+            return true;
+        }
+    }
+    // 폴더 바로 아래 실행 파일이 있으면 프로그램 폴더로 본다.
+    // (공유 게시자 폴더는 보통 바로 아래에 exe가 없고 하위 폴더만 있다)
+    if !is_unc_path(install) {
+        if let Ok(entries) = std::fs::read_dir(install) {
+            for entry in entries.filter_map(|e| e.ok()).take(200) {
+                let path = entry.path();
+                if path.is_file()
+                    && path
+                        .extension()
+                        .map(|e| e.to_string_lossy().eq_ignore_ascii_case("exe"))
+                        .unwrap_or(false)
+                {
                     return true;
                 }
             }
@@ -3038,28 +4743,300 @@ fn command_exe_in_install(data: &str, install: &Path) -> bool {
     false
 }
 
-/// 경로 값(명령이 아닌 파일/폴더 경로)이 설치 폴더 안인지 경계 검사로 본다.
-fn data_path_in_install(data: &str, install: &Path) -> bool {
-    let cleaned = data.trim().trim_matches('"').trim().trim_start_matches(r"\??\");
+/// 명령/경로 문자열에서 실제 대상 경로를 뽑아 정규화한다.
+/// `\SystemRoot\...`, `\??\C:\...`, `System32\...`, 맨 파일명
+/// (시스템 실행 파일), 환경변수 형태를 절대 경로로 바꾸고,
+/// 상대/드라이브 상대/펼치지 못한 변수는 None(확인 불가)으로 둔다.
+fn normalize_command_target_path(raw: &str) -> Option<PathBuf> {
+    let cleaned = raw.trim().trim_matches('"').trim();
     if cleaned.is_empty() {
-        return false;
+        return None;
+    }
+    let cleaned = cleaned
+        .strip_prefix(r"\??\")
+        .or_else(|| cleaned.strip_prefix(r"\\?\"))
+        .unwrap_or(cleaned);
+    let expanded = expand_env(cleaned);
+    if expanded.contains('%') {
+        return None;
+    }
+    let lower = expanded.to_lowercase().replace('/', "\\");
+    if let Some(rest) = lower
+        .strip_prefix(r"\systemroot\")
+        .or_else(|| lower.strip_prefix(r"systemroot\"))
+    {
+        // 비교 전용 경로라 소문자 나머지를 그대로 붙인다.
+        return Some(windows_root().join(rest));
+    }
+    if lower == r"\systemroot" || lower == "systemroot" {
+        return Some(windows_root());
+    }
+    if let Some(rest) = lower
+        .strip_prefix(r"system32\")
+        .or_else(|| lower.strip_prefix(r"syswow64\"))
+    {
+        let base = if lower.starts_with("syswow64") {
+            windows_root().join("SysWOW64")
+        } else {
+            system_dir()
+        };
+        return Some(base.join(rest));
+    }
+    if let Some(rest) = lower.strip_prefix(r"\windows\") {
+        // 루트 상대 \Windows\...는 시스템 드라이브의 Windows로 본다.
+        return Some(windows_root().join(rest));
+    }
+    let path = PathBuf::from(&expanded);
+    if is_absolute_windows_path(&path) && !is_device_path(&path) {
+        return Some(PathBuf::from(normalize_path_for_compare(&path)));
+    }
+    // 구분자 없는 맨 파일명은 시스템 실행 파일로 본다 (svchost.exe 등).
+    if !expanded.contains('\\') && !expanded.contains('/') {
+        if expanded.to_lowercase().ends_with(".exe")
+            || expanded.to_lowercase().ends_with(".dll")
+        {
+            return Some(system_dir().join(&expanded));
+        }
+    }
+    None
+}
+
+/// 명령 문자열에서 실제 실행 대상 경로를 뽑는다.
+/// rundll32/regsvr32처럼 호스트가 DLL을 여는 경우 첫 경로 인자가 대상이다.
+/// 인자에 설치 경로가 언급만 된 경우는 대상이 아니다.
+fn command_target_path(data: &str) -> Option<PathBuf> {
+    let cleaned = data.trim();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let (exe, args) = parse_command(cleaned);
+    let exe_name = Path::new(exe.trim().trim_matches('"'))
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    // 경로 인자 하나를 대상 경로로 바꾼다. 따옴표/쉼표 꼬리를 정리한다.
+    let arg_target = |arg: &str| -> Option<PathBuf> {
+        let candidate = arg
+            .trim()
+            .trim_matches('"')
+            .split(',')
+            .next()
+            .unwrap_or(arg)
+            .trim()
+            .trim_matches('"');
+        if candidate.is_empty() {
+            return None;
+        }
+        normalize_command_target_path(candidate).or_else(|| {
+            // 확장자가 있는 상대/맨 파일명은 설치 폴더 대조가 불가능하므로
+            // 확인 불가로 둔다. 경로 구분자가 있는 값만 절대화 시도한다.
+            if candidate.contains('\\') || candidate.contains('/') {
+                let expanded = expand_env(candidate);
+                let path = PathBuf::from(&expanded);
+                if is_absolute_windows_path(&path) && !expanded.contains('%') {
+                    return Some(PathBuf::from(normalize_path_for_compare(&path)));
+                }
+            }
+            None
+        })
+    };
+    // 공백 포함 DLL 경로: 원본 문자열에서 .dll 경계까지를 후보로 본다.
+    let dll_target_from_raw = |raw: &str| -> Option<PathBuf> {
+        let lower = raw.to_lowercase();
+        let mut search_from = 0usize;
+        while let Some(rel) = lower[search_from..].find(".dll") {
+            let dll_end = search_from + rel + 4;
+            // 소문자 변환으로 바이트 길이가 달라진 문자가 있으면
+            // 원본 슬라이싱이 깨질 수 있어 경계를 확인한다.
+            if !raw.is_char_boundary(dll_end) {
+                search_from = dll_end;
+                continue;
+            }
+            let boundary_ok = raw[dll_end..]
+                .chars()
+                .next()
+                .map(|c| c == ',' || c.is_whitespace() || c == '"')
+                .unwrap_or(true);
+            if boundary_ok {
+                // 실행 파일 토큰 뒤부터 DLL 끝까지가 경로 후보이다.
+                // 플래그(/s 등)와 따옴표를 앞에서 걷어낸다.
+                let head = &raw[..dll_end];
+                let mut candidate = head.trim().trim_start_matches('"');
+                // 첫 공백 앞이 호스트 실행 파일이면 그 뒤만 남긴다.
+                if let Some((first, rest)) = candidate.split_once(char::is_whitespace) {
+                    let first_lower = first.trim_matches('"').to_lowercase();
+                    if first_lower.ends_with(".exe")
+                        || first_lower.ends_with("rundll32")
+                        || first_lower.ends_with("regsvr32")
+                    {
+                        candidate = rest.trim().trim_start_matches('"');
+                    }
+                }
+                for flag in ["/s ", "-s ", "/u ", "/i ", "/n "] {
+                    if candidate.to_lowercase().starts_with(flag) {
+                        candidate = candidate[flag.len()..].trim().trim_start_matches('"');
+                    }
+                }
+                if let Some(target) = arg_target(candidate) {
+                    return Some(target);
+                }
+            }
+            search_from = dll_end;
+        }
+        None
+    };
+
+    match exe_name.as_str() {
+        "rundll32.exe" | "regsvr32.exe" | "rundll32" | "regsvr32" => {
+            if let Some(target) = dll_target_from_raw(cleaned) {
+                return Some(target);
+            }
+            for arg in &args {
+                if arg.starts_with('/') || arg.starts_with('-') {
+                    continue;
+                }
+                if let Some(target) = arg_target(arg) {
+                    return Some(target);
+                }
+            }
+            None
+        }
+        // 스크립트 호스트: 첫 스크립트 파일 인자가 대상이다.
+        "wscript.exe" | "cscript.exe" | "wscript" | "cscript" => {
+            for arg in &args {
+                if arg.starts_with('/') || arg.starts_with('-') {
+                    continue;
+                }
+                let lower = arg.to_lowercase();
+                if [".vbs", ".js", ".jse", ".wsf", ".wsh"]
+                    .iter()
+                    .any(|ext| lower.trim_matches('"').ends_with(ext))
+                {
+                    return arg_target(arg);
+                }
+            }
+            None
+        }
+        // PowerShell: -File/-f 뒤 경로만 대상이다. -Command 문자열 속
+        // 언급은 근거로 쓰지 않는다.
+        "powershell.exe" | "pwsh.exe" | "powershell" | "pwsh" => {
+            let mut i = 0;
+            while i < args.len() {
+                let lower = args[i].to_lowercase();
+                if matches!(lower.as_str(), "-file" | "-f" | "/file") {
+                    return args.get(i + 1).and_then(|arg| arg_target(arg));
+                }
+                if let Some(rest) = lower.strip_prefix("-file=") {
+                    let _ = rest;
+                    return arg_target(&args[i][args[i].find('=').unwrap_or(0) + 1..]);
+                }
+                if matches!(lower.as_str(), "-command" | "-c" | "-encodedcommand" | "-e") {
+                    return None;
+                }
+                i += 1;
+            }
+            None
+        }
+        // cmd /c <명령>: 안쪽 명령을 재귀 파싱한다.
+        "cmd.exe" | "cmd" => {
+            let mut i = 0;
+            while i < args.len() {
+                let lower = args[i].to_lowercase();
+                if matches!(lower.as_str(), "/c" | "/k") {
+                    let inner: Vec<String> = args[i + 1..]
+                        .iter()
+                        .map(|arg| quote_windows_arg(arg))
+                        .collect();
+                    if inner.is_empty() {
+                        return None;
+                    }
+                    return command_target_path(&inner.join(" "));
+                }
+                i += 1;
+            }
+            None
+        }
+        // Java: -jar 뒤 경로가 대상이다.
+        "java.exe" | "javaw.exe" | "java" | "javaw" => {
+            let mut i = 0;
+            while i < args.len() {
+                if args[i].eq_ignore_ascii_case("-jar") {
+                    return args.get(i + 1).and_then(|arg| arg_target(arg));
+                }
+                i += 1;
+            }
+            None
+        }
+        // dllhost: /Processid:{GUID}만으로는 경로를 알 수 없다.
+        // DLL 경로 인자가 직접 있을 때만 대상이다.
+        "dllhost.exe" | "dllhost" => dll_target_from_raw(cleaned),
+        // msiexec: 패키지 파일 경로 인자가 있을 때만 대상이다(GUID 제외).
+        "msiexec.exe" | "msiexec" => {
+            for arg in &args {
+                let lower = arg.to_lowercase();
+                let candidate = ["/i", "/x", "/package", "-i", "-x"]
+                    .iter()
+                    .find_map(|prefix| {
+                        lower.strip_prefix(prefix).and_then(|rest| {
+                            if rest.is_empty() {
+                                None
+                            } else {
+                                Some(arg[prefix.len()..].trim_start_matches('='))
+                            }
+                        })
+                    })
+                    .unwrap_or(arg.as_str());
+                if candidate.to_lowercase().trim_matches('"').ends_with(".msi")
+                    || candidate.to_lowercase().trim_matches('"').ends_with(".msp")
+                {
+                    return arg_target(candidate);
+                }
+            }
+            None
+        }
+        _ => normalize_command_target_path(exe.trim().trim_matches('"')),
+    }
+}
+/// 경로 값(명령이 아닌 파일/폴더 경로)에서 대상 경로를 뽑는다.
+fn data_target_path(data: &str) -> Option<PathBuf> {
+    let cleaned = data.trim().trim_matches('"').trim();
+    if cleaned.is_empty() {
+        return None;
     }
     // "C:\App\app.exe,0" 아이콘 인덱스 꼬리 제거
     let without_index = match cleaned.rsplit_once(',') {
         Some((head, tail)) if tail.trim().parse::<i32>().is_ok() => head.trim(),
         _ => cleaned,
     };
-    let path = PathBuf::from(expand_env(without_index));
-    if path_is_within(&path, install) {
-        return true;
+    if let Some(target) = normalize_command_target_path(without_index) {
+        return Some(target);
     }
     // 공백 포함 명령 형태면 실행 파일만 본다.
     if without_index.contains(char::is_whitespace) {
-        return command_exe_in_install(without_index, install);
+        return command_target_path(without_index);
     }
-    false
+    None
 }
 
+/// 명령의 실행 대상이 설치 폴더 안인지 본다.
+fn command_exe_in_install(data: &str, install: &Path) -> bool {
+    command_target_path(data)
+        .map(|target| path_is_within(&target, install))
+        .unwrap_or(false)
+}
+
+/// 대상 경로를 읽을 수 있는데 설치 폴더 밖인지 검사한다.
+/// 약한 근거(이름/게시자/토큰만) 후보를 제외할 때 쓴다.
+/// 대상을 못 읽거나 설치 폴더를 모르면 false (low 표시 전용).
+fn target_readable_outside_install(
+    target: Option<&Path>,
+    install: Option<&Path>,
+) -> bool {
+    match (target, install) {
+        (Some(target), Some(install)) => !path_is_within(target, install),
+        _ => false,
+    }
+}
 
 /// 후보 이름 안에 프로그램명이 구분자 경계로 들어 있는지 본다.
 /// "Photocraft.Document"는 매칭, "AccountsControl"은 매칭 아님.
@@ -3067,7 +5044,9 @@ fn data_path_in_install(data: &str, install: &Path) -> bool {
 /// (예: "MSI Afterburner Service" 안의 "MSI Afterburner").
 /// 3자 이름(OBS)은 토큰 정확 일치일 때만 매칭한다.
 fn name_boundary_match(candidate: &str, norm: &str) -> bool {
-    if alnum_count(norm) < 3 {
+    // C++/F# 같은 짧은 이름은 토큰 정확 일치일 때만 매칭한다.
+    let short_symbol_name = norm.contains(['+', '#']) && alnum_count(norm) >= 1;
+    if alnum_count(norm) < 3 && !short_symbol_name {
         return false;
     }
     if normalize(candidate) == norm {
@@ -3077,15 +5056,20 @@ fn name_boundary_match(candidate: &str, norm: &str) -> bool {
     if tokens.iter().any(|token| token == norm) {
         return true;
     }
-    // 연속 토큰을 이어 붙인 값이 전체 이름과 같은지 (다단어 이름)
+    if short_symbol_name {
+        return false;
+    }
+    // 연속 토큰을 이어 붙인 값이 전체 이름과 같은지 (다단어 이름).
+    // "MSIAfterburner"처럼 붙여 쓴 후보도 "MSI Afterburner"와 맞춘다.
+    let compact_norm = norm.replace('_', "");
     for start in 0..tokens.len() {
         let mut joined = String::new();
         for token in &tokens[start..] {
             joined.push_str(token);
-            if joined.len() > norm.len() {
+            if joined.len() > compact_norm.len() {
                 break;
             }
-            if joined == norm {
+            if joined == compact_norm {
                 return true;
             }
         }
@@ -3093,19 +5077,28 @@ fn name_boundary_match(candidate: &str, norm: &str) -> bool {
     false
 }
 
-/// 프로그램 이름만으로 본 신뢰도. 게시자만 일치하는 경우는 포함하지 않는다
-/// (게시자 폴더/키 자체를 후보로 올리지 않기 위함).
+/// 프로그램 이름만으로 본 신뢰도. 이름만으로는 약한 근거라 low까지만
+/// 올린다(프론트 기본 제외). 게시자 폴더 아래처럼 추가 근거가 있는
+/// 호출 쪽에서만 medium으로 올린다.
 fn name_match_confidence(
     candidate: &str,
     name_norm: &str,
     name_generic: bool,
 ) -> Option<&'static str> {
     let cand = normalize(candidate);
-    if cand.is_empty() || name_generic || name_norm.is_empty() {
+    if cand.is_empty() || name_norm.is_empty() {
         return None;
     }
+    // HP/LG처럼 짧은 이름과 일반명도 전체가 정확히 같으면 low로 올린다
+    // (표시 전용, 기본 제외). 부분 일치로는 올리지 않는다.
     if cand == name_norm {
-        return Some("medium");
+        return Some("low");
+    }
+    if alnum_count(name_norm) < 3 && !name_norm.contains(['+', '#']) {
+        return None;
+    }
+    if name_generic {
+        return None;
     }
     if name_boundary_match(candidate, name_norm) {
         return Some("low");
@@ -3126,6 +5119,9 @@ fn match_confidence(
         return Some(conf);
     }
     let cand = normalize(candidate);
+    if alnum_count(publisher_norm) == 2 && cand == publisher_norm {
+        return Some("low");
+    }
     if !publisher_generic
         && !publisher_norm.is_empty()
         && (cand == publisher_norm || name_boundary_match(candidate, publisher_norm))
@@ -3168,8 +5164,9 @@ fn name_token_match(candidate: &str, tokens: &[String]) -> bool {
     name_token_match_count(candidate, tokens) > 0
 }
 
-/// 토큰 매칭 신뢰도: 단일 토큰 일치는 low, 2토큰 이상이거나
-/// 토큰+추가 근거(게시자 부모/설치 경로 등)가 있을 때만 medium.
+/// 토큰 매칭 신뢰도: 토큰만으로는 약한 근거라 low까지만 올린다.
+/// 서로 다른 핵심 토큰 2개 이상에 추가 근거(게시자 부모 등)까지
+/// 있을 때만 medium이다.
 fn token_match_confidence(
     candidate: &str,
     tokens: &[String],
@@ -3177,8 +5174,27 @@ fn token_match_confidence(
 ) -> Option<&'static str> {
     match name_token_match_count(candidate, tokens) {
         0 => None,
-        1 if !extra_evidence => Some("low"),
-        _ => Some("medium"),
+        count if count >= 2 && extra_evidence => Some("medium"),
+        _ => Some("low"),
+    }
+}
+
+/// 게시자 폴더 아래 프로그램 이름 정확 일치처럼 이름+게시자 근거가
+/// 겹칠 때만 medium으로 올리는 헬퍼.
+fn name_match_with_publisher_context(
+    candidate: &str,
+    name_norm: &str,
+    name_generic: bool,
+    publisher_context: bool,
+) -> Option<&'static str> {
+    let conf = name_match_confidence(candidate, name_norm, name_generic)?;
+    if publisher_context
+        && !name_norm.is_empty()
+        && normalize(candidate) == name_norm
+    {
+        Some("medium")
+    } else {
+        Some(conf)
     }
 }
 
@@ -3214,14 +5230,16 @@ fn publisher_tokens(raw: &str) -> Vec<String> {
 
 /// 후보가 게시자 이름/토큰과 일치하는지 (부모 폴더 판단용).
 fn publisher_match(candidate: &str, publisher_norm: &str, pub_tokens: &[String]) -> bool {
-    (!publisher_norm.is_empty() && normalize(candidate) == publisher_norm)
+    (!publisher_norm.is_empty()
+        && (normalize(candidate) == publisher_norm
+            || normalize_compact(candidate) == publisher_norm.replace('_', "")))
         || name_token_match(candidate, pub_tokens)
 }
 
 /// 설치 폴더 + AppData/ProgramData 폴더 검사.
 fn scan_folders(query: &LeftoverQuery) -> Vec<Leftover> {
     let mut out = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = HashMap::new();
     let name_generic = is_generic_name(&query.name);
     let publisher_generic = is_generic_name(&query.publisher);
     let name_norm = normalize(&query.name);
@@ -3234,21 +5252,30 @@ fn scan_folders(query: &LeftoverQuery) -> Vec<Leftover> {
     let name_ok = validate_single_path_component(name_component).is_ok();
     let publisher_ok = validate_single_path_component(publisher_component).is_ok();
 
-    // 1) 설치 폴더가 남아 있는지 (공유 부모/루트는 설치 폴더로 취급하지 않음)
+    // 1) 설치 폴더가 남아 있는지 (공유 부모/루트/UNC는 삭제 후보 아님)
     if let Some(path) = install_dir(query) {
-        if path.is_dir() {
+        // 다른 프로그램 설치 위치를 포함하는 폴더는 통째 삭제 후보에서 제외.
+        if path.is_dir() && !install_contains_other_program(&path, Some(query)) {
             let folder_name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
             let folder_norm = normalize(&folder_name);
-            let mut confidence = if folder_norm == name_norm && !name_norm.is_empty() {
+            let has_evidence = install_folder_has_evidence(query, &path);
+            let mut confidence = if folder_norm == name_norm
+                && !name_norm.is_empty()
+                && has_evidence
+            {
                 "high"
             } else if folder_norm == publisher_norm && !publisher_norm.is_empty() {
                 // 게시자 폴더 자체일 수 있어 다른 제품과 공유될 수 있다.
                 "low"
-            } else {
+            } else if has_evidence {
+                // 이름은 달라도 실행 파일/제거 프로그램 근거가 있다.
                 "medium"
+            } else {
+                // 이름 일치도 실행 파일 근거도 없으면 low 표시 전용.
+                "low"
             };
             if name_generic && publisher_generic {
                 confidence = downgrade(confidence);
@@ -3263,6 +5290,7 @@ fn scan_folders(query: &LeftoverQuery) -> Vec<Leftover> {
                     path: path.to_string_lossy().to_string(),
                     confidence: confidence.into(),
                     reason: "설치 폴더가 그대로 남아 있어요".into(),
+                    ..Default::default()
                 },
             );
         }
@@ -3287,7 +5315,7 @@ fn scan_folders(query: &LeftoverQuery) -> Vec<Leftover> {
         if name_ok {
             candidates.push((
                 base.join(name_component),
-                if name_generic { "low" } else { "high" },
+                if name_generic { "low" } else { "medium" },
                 format!("{base_label}에 프로그램 이름과 같은 폴더가 있어요"),
             ));
         }
@@ -3297,7 +5325,7 @@ fn scan_folders(query: &LeftoverQuery) -> Vec<Leftover> {
                 if name_generic || publisher_generic {
                     "low"
                 } else {
-                    "high"
+                    "medium"
                 },
                 format!(r"{base_label}에 게시자\프로그램 폴더가 있어요"),
             ));
@@ -3317,7 +5345,8 @@ fn scan_folders(query: &LeftoverQuery) -> Vec<Leftover> {
                         path: path.to_string_lossy().to_string(),
                         confidence: confidence.into(),
                         reason,
-                    },
+                    ..Default::default()
+                },
                 );
             }
         }
@@ -3330,7 +5359,10 @@ fn scan_folders(query: &LeftoverQuery) -> Vec<Leftover> {
                 if entry_norm.is_empty() || !entry.path().is_dir() {
                     continue;
                 }
-                if entry_norm == name_norm && !name_norm.is_empty() {
+                if !name_norm.is_empty()
+                    && (entry_norm == name_norm
+                        || name_boundary_match(&entry_name, &name_norm))
+                {
                     push_leftover(
                         &mut out,
                         &mut seen,
@@ -3339,9 +5371,15 @@ fn scan_folders(query: &LeftoverQuery) -> Vec<Leftover> {
                             label: entry_name,
                             size_kb: leftover_size_kb(&entry.path()),
                             path: entry.path().to_string_lossy().to_string(),
-                            confidence: if name_generic { "low" } else { "medium" }.into(),
+                            confidence: if name_generic || entry_norm != name_norm {
+                                "low"
+                            } else {
+                                "medium"
+                            }
+                            .into(),
                             reason: format!("{base_label} 폴더 이름이 일치해요"),
-                        },
+                    ..Default::default()
+                },
                     );
                     continue;
                 }
@@ -3355,7 +5393,12 @@ fn scan_folders(query: &LeftoverQuery) -> Vec<Leftover> {
                             let child_name =
                                 child.file_name().to_string_lossy().to_string();
                             let conf = higher_confidence(
-                                name_match_confidence(&child_name, &name_norm, name_generic),
+                                name_match_with_publisher_context(
+                                    &child_name,
+                                    &name_norm,
+                                    name_generic,
+                                    true,
+                                ),
                                 token_match_confidence(&child_name, &name_tokens, true),
                             );
                             if let Some(conf) = conf {
@@ -3371,7 +5414,8 @@ fn scan_folders(query: &LeftoverQuery) -> Vec<Leftover> {
                                         reason: format!(
                                             "{base_label} 게시자 폴더 아래 프로그램 폴더가 있어요"
                                         ),
-                                    },
+                    ..Default::default()
+                },
                                 );
                             }
                         }
@@ -3415,104 +5459,209 @@ fn user_shell_folders() -> Vec<(String, PathBuf)> {
     Vec::new()
 }
 
-/// .lnk 파일 안에서 대상 경로 후보를 뽑아 설치 폴더 안인지 본다.
-/// LinkInfo/문자열 데이터에 UTF-16LE 또는 ANSI로 들어 있는 절대 경로를
-/// 경계 검사(path_is_within)로 확인한다. 부분 문자열 포함만으로는 인정하지 않는다.
-fn shortcut_target_in_install(lnk_path: &Path, install: &Path) -> bool {
-    let Ok(bytes) = std::fs::read(lnk_path) else {
-        return false;
+/// .lnk 파일의 LinkInfo에서 대상 경로만 파싱한다.
+/// 작업 폴더/아이콘 경로/인자/설명 문자열은 대상 근거로 쓰지 않는다.
+/// 파싱할 수 없으면 None(확인 불가).
+fn shortcut_linkinfo_target(lnk_path: &Path) -> Option<PathBuf> {
+    let bytes = std::fs::read(lnk_path).ok()?;
+    let bytes = &bytes[..bytes.len().min(1024 * 1024)];
+    let u32_at = |offset: usize| -> Option<u32> {
+        bytes
+            .get(offset..offset + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     };
-    let bytes = &bytes[..bytes.len().min(512 * 1024)];
-    // UTF-16LE 문자열들과 ANSI 문자열들을 모은다.
-    let mut texts: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    let mut i = 0;
-    while i + 1 < bytes.len() {
-        let unit = u16::from_le_bytes([bytes[i], bytes[i + 1]]);
-        if unit == 0 {
-            if cur.chars().count() >= 4 {
-                texts.push(std::mem::take(&mut cur));
-            } else {
-                cur.clear();
-            }
-        } else if let Some(c) = char::from_u32(unit as u32) {
-            if !c.is_control() {
-                cur.push(c);
-            }
-        }
-        i += 2;
+    let u16_at = |offset: usize| -> Option<u16> {
+        bytes
+            .get(offset..offset + 2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+    };
+    // Shell Link Header: 76바이트, LinkFlags는 오프셋 20.
+    if bytes.len() < 76 {
+        return None;
     }
-    if cur.chars().count() >= 4 {
-        texts.push(cur);
+    let link_flags = u32_at(20)?;
+    const HAS_LINK_TARGET_ID_LIST: u32 = 0x0000_0001;
+    const HAS_LINK_INFO: u32 = 0x0000_0002;
+    if link_flags & HAS_LINK_INFO == 0 {
+        return None;
     }
-    let ansi: String = bytes
-        .iter()
-        .map(|&b| {
-            if (0x20..0x7f).contains(&b) {
-                b as char
-            } else {
-                '\n'
-            }
-        })
-        .collect();
-    texts.extend(ansi.lines().filter(|l| l.len() >= 4).map(|l| l.to_string()));
+    let mut offset = 76usize;
+    if link_flags & HAS_LINK_TARGET_ID_LIST != 0 {
+        let id_list_size = u16_at(offset)? as usize;
+        offset += 2 + id_list_size;
+    }
+    // LinkInfo 구조
+    let link_info_start = offset;
+    let link_info_size = u32_at(offset)? as usize;
+    let link_info_header_size = u32_at(offset + 4)? as usize;
+    if link_info_size < 28 || link_info_header_size < 28 {
+        return None;
+    }
+    let link_info_end = link_info_start
+        .checked_add(link_info_size)?
+        .min(bytes.len());
+    let link_info_flags = u32_at(offset + 8)?;
+    const VOLUME_ID_AND_LOCAL_BASE_PATH: u32 = 0x0000_0001;
+    const COMMON_NETWORK_RELATIVE_LINK_AND_PATH_SUFFIX: u32 = 0x0000_0002;
+    let local_base_path_offset = u32_at(offset + 16)? as usize;
+    let common_network_offset = u32_at(offset + 20)? as usize;
+    let common_path_suffix_offset = u32_at(offset + 24)? as usize;
+    let (local_base_path_unicode_offset, common_path_suffix_unicode_offset) =
+        if link_info_header_size >= 36 {
+            (
+                u32_at(offset + 28).unwrap_or(0) as usize,
+                u32_at(offset + 32).unwrap_or(0) as usize,
+            )
+        } else {
+            (0, 0)
+        };
 
-    for text in &texts {
-        // "X:\..." 형태의 절대 경로 시작 위치를 찾는다.
-        let chars: Vec<(usize, char)> = text.char_indices().collect();
-        for (idx, (byte_pos, c)) in chars.iter().enumerate() {
-            if !c.is_ascii_alphabetic() {
-                continue;
+    let ansi_string_at = |relative: usize| -> Option<String> {
+        if relative == 0 {
+            return None;
+        }
+        let start = link_info_start.checked_add(relative)?;
+        if start >= link_info_end {
+            return None;
+        }
+        let slice = &bytes[start..link_info_end];
+        let end = slice.iter().position(|b| *b == 0).unwrap_or(slice.len());
+        if end == 0 {
+            return None;
+        }
+        Some(decode_console_output(&slice[..end]))
+    };
+    let unicode_string_at = |relative: usize| -> Option<String> {
+        if relative == 0 {
+            return None;
+        }
+        let start = link_info_start.checked_add(relative)?;
+        if start >= link_info_end {
+            return None;
+        }
+        let mut units: Vec<u16> = Vec::new();
+        let mut pos = start;
+        while pos + 1 < link_info_end {
+            let unit = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]);
+            if unit == 0 {
+                break;
             }
-            let rest = &text[*byte_pos..];
-            let mut it = rest.chars();
-            let _ = it.next();
-            if it.next() != Some(':') {
-                continue;
-            }
-            let after_colon = &rest[2..];
-            if !after_colon.starts_with('\\') && !after_colon.starts_with('/') {
-                continue;
-            }
-            // 앞 글자가 경로의 일부면 중간에서 자른 것이므로 건너뛴다.
-            if idx > 0 {
-                let prev = chars[idx - 1].1;
-                if prev.is_alphanumeric() || prev == '\\' || prev == '/' {
-                    continue;
+            units.push(unit);
+            pos += 2;
+        }
+        if units.is_empty() {
+            None
+        } else {
+            Some(String::from_utf16_lossy(&units))
+        }
+    };
+    let join_suffix = |base: String, suffix: Option<String>| -> String {
+        match suffix {
+            Some(suffix) if !suffix.trim().is_empty() => {
+                let suffix = suffix.trim().trim_start_matches('\\');
+                if base.to_lowercase().ends_with(&suffix.to_lowercase()) {
+                    base
+                } else if base.ends_with('\\') {
+                    format!("{base}{suffix}")
+                } else {
+                    format!("{base}\\{suffix}")
                 }
             }
-            let candidate: String = rest
-                .chars()
-                .take_while(|c| !c.is_control() && *c != '"' && *c != '<' && *c != '>' && *c != '|')
-                .collect();
-            // 뒤에 붙은 인자/설명을 잘라내기 위해 경로 조각 단위로 줄여가며 본다.
-            let mut trimmed = candidate.trim().to_string();
-            loop {
-                let path = PathBuf::from(expand_env(&trimmed));
-                if path_is_within(&path, install) {
-                    return true;
+            _ => base,
+        }
+    };
+
+    // 로컬 대상: LocalBasePath(+CommonPathSuffix)
+    if link_info_flags & VOLUME_ID_AND_LOCAL_BASE_PATH != 0 {
+        let base = unicode_string_at(local_base_path_unicode_offset)
+            .or_else(|| ansi_string_at(local_base_path_offset));
+        if let Some(base) = base {
+            let suffix = unicode_string_at(common_path_suffix_unicode_offset)
+                .or_else(|| ansi_string_at(common_path_suffix_offset));
+            let target = join_suffix(base, suffix);
+            return normalize_command_target_path(&target)
+                .or_else(|| {
+                    let path = PathBuf::from(expand_env(target.trim()));
+                    if is_absolute_windows_path(&path) {
+                        Some(path)
+                    } else {
+                        None
+                    }
+                });
+        }
+    }
+    // 네트워크 대상: CommonNetworkRelativeLink의 NetName(+suffix)
+    if link_info_flags & COMMON_NETWORK_RELATIVE_LINK_AND_PATH_SUFFIX != 0
+        && common_network_offset != 0
+    {
+        let network_start = link_info_start.checked_add(common_network_offset)?;
+        if network_start + 20 <= link_info_end {
+            let network_size = u32_at(network_start)? as usize;
+            let net_name_offset = u32_at(network_start + 8)? as usize;
+            let net_name_unicode_offset = if network_size >= 28 {
+                u32_at(network_start + 20).unwrap_or(0) as usize
+            } else {
+                0
+            };
+            let net_name = if net_name_unicode_offset != 0 {
+                let start = network_start.checked_add(net_name_unicode_offset)?;
+                let mut units: Vec<u16> = Vec::new();
+                let mut pos = start;
+                while pos + 1 < link_info_end {
+                    let unit = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]);
+                    if unit == 0 {
+                        break;
+                    }
+                    units.push(unit);
+                    pos += 2;
                 }
-                match trimmed.rfind(['\\', '/']) {
-                    Some(pos) if pos > 2 => trimmed.truncate(pos),
-                    _ => break,
+                if units.is_empty() {
+                    None
+                } else {
+                    Some(String::from_utf16_lossy(&units))
+                }
+            } else if net_name_offset != 0 {
+                let start = network_start.checked_add(net_name_offset)?;
+                if start < link_info_end {
+                    let slice = &bytes[start..link_info_end];
+                    let end =
+                        slice.iter().position(|b| *b == 0).unwrap_or(slice.len());
+                    if end == 0 {
+                        None
+                    } else {
+                        Some(decode_console_output(&slice[..end]))
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(net_name) = net_name {
+                let suffix = unicode_string_at(common_path_suffix_unicode_offset)
+                    .or_else(|| ansi_string_at(common_path_suffix_offset));
+                let target = join_suffix(net_name, suffix);
+                let path = PathBuf::from(expand_env(target.trim()));
+                if is_absolute_windows_path(&path) {
+                    return Some(path);
                 }
             }
         }
     }
-    false
+    None
 }
 
 /// 바탕화면/시작 메뉴 바로가기 검사 (깊이 제한 재귀).
 /// 토큰만 일치하는 바로가기는 대상 경로가 설치 폴더일 때만 올린다.
 fn scan_shortcuts(query: &LeftoverQuery) -> Vec<Leftover> {
     let mut out = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = HashMap::new();
     let name_norm = normalize(&query.name);
     if name_norm.is_empty() {
         return out;
     }
     let name_generic = is_generic_name(&query.name);
-    let install = install_dir(query);
+    let install = install_dir_for_matching(query);
     let name_tokens = significant_name_tokens(&query.name);
 
     // (루트, 최대 깊이, OneDrive 루트처럼 첫 단계만 바탕화면류로 제한할지)
@@ -3558,6 +5707,9 @@ fn scan_shortcuts(query: &LeftoverQuery) -> Vec<Leftover> {
         let mut stack: Vec<(PathBuf, usize)> = vec![(root, 0)];
         while let Some((dir, depth)) = stack.pop() {
             if out.len() >= 300 {
+                note_scan_warning(
+                    "바로가기 검사가 상한(300개)에 닿아 나머지를 표시하지 않았어요.",
+                );
                 break;
             }
             let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -3592,7 +5744,8 @@ fn scan_shortcuts(query: &LeftoverQuery) -> Vec<Leftover> {
                                         path: path.to_string_lossy().to_string(),
                                         confidence: conf.into(),
                                         reason: "빈 프로그램 폴더가 남아 있어요".into(),
-                                    },
+                    ..Default::default()
+                },
                                 );
                                 continue;
                             }
@@ -3627,12 +5780,18 @@ fn scan_shortcuts(query: &LeftoverQuery) -> Vec<Leftover> {
                 let exact_name = stem_norm == name_norm && !name_generic;
                 let boundary = !name_generic && name_boundary_match(&stem, &name_norm);
                 let token_conf = token_match_confidence(&stem, &name_tokens, false);
+                // LinkInfo 대상만 근거로 쓴다 (작업 폴더/아이콘 경로 제외).
+                let link_target = shortcut_linkinfo_target(&path);
+                let target_match = match (&link_target, &install) {
+                    (Some(target), Some(dir)) => path_is_within(target, dir),
+                    _ => false,
+                };
+                let target_outside = target_readable_outside_install(
+                    link_target.as_deref(),
+                    install.as_deref(),
+                );
                 if !exact_name && !boundary && token_conf.is_none() {
                     // 이름이 전혀 안 맞아도 대상이 설치 폴더면 후보로 올린다.
-                    let target_match = install
-                        .as_ref()
-                        .map(|dir| shortcut_target_in_install(&path, dir))
-                        .unwrap_or(false);
                     if !target_match {
                         continue;
                     }
@@ -3646,20 +5805,20 @@ fn scan_shortcuts(query: &LeftoverQuery) -> Vec<Leftover> {
                             path: path.to_string_lossy().to_string(),
                             confidence: "high".into(),
                             reason: "바로가기 대상이 설치 폴더를 가리켜요".into(),
-                        },
+                    ..Default::default()
+                },
                     );
                     continue;
                 }
-                // 토큰/경계만 일치하면 대상 경로가 설치 폴더일 때만 올린다.
-                // 전체 이름 정확 일치는 대상을 못 읽어도 medium으로 올린다.
-                let target_match = install
-                    .as_ref()
-                    .map(|dir| shortcut_target_in_install(&path, dir))
-                    .unwrap_or(false);
+                // 약한 근거(이름/토큰만)는 대상을 읽을 수 있고 설치 폴더
+                // 밖이면 제외하고, 못 읽으면 low 표시 전용으로 올린다.
+                if target_outside {
+                    continue;
+                }
                 let confidence = if target_match {
                     "high"
-                } else if exact_name {
-                    "medium"
+                } else if exact_name || boundary || token_conf.is_some() {
+                    "low"
                 } else {
                     continue;
                 };
@@ -3677,12 +5836,108 @@ fn scan_shortcuts(query: &LeftoverQuery) -> Vec<Leftover> {
                         } else {
                             "바로가기 이름이 프로그램 이름과 일치해요".into()
                         },
+                    ..Default::default()
+                },
+                );
+            }
+        }
+    }
+    // 시작 프로그램 폴더의 실행/스크립트 파일(.lnk는 위에서 검사).
+    // 이름 일치나 스크립트 내용 언급은 약한 근거라 low 표시 전용이다.
+    let mut startup_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(appdata) = env_path("APPDATA") {
+        startup_dirs.push(
+            appdata.join(r"Microsoft\Windows\Start Menu\Programs\Startup"),
+        );
+    }
+    if let Some(program_data) = env_path("ProgramData") {
+        startup_dirs.push(
+            program_data.join(r"Microsoft\Windows\Start Menu\Programs\Startup"),
+        );
+    }
+    for dir in startup_dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.filter_map(|e| e.ok()) {
+            let path = entry.path();
+            if !path.is_file()
+                || entry.file_type().map(|t| t.is_symlink()).unwrap_or(false)
+            {
+                continue;
+            }
+            let ext = path
+                .extension()
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if !matches!(ext.as_str(), "exe" | "bat" | "cmd" | "ps1") {
+                continue;
+            }
+            let stem = path
+                .file_stem()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let name_hit = !name_generic
+                && (normalize(&stem) == name_norm
+                    || name_boundary_match(&stem, &name_norm)
+                    || token_match_confidence(&stem, &name_tokens, false).is_some());
+            let content_hit = if ext != "exe" {
+                match (&install, std::fs::metadata(&path)) {
+                    (Some(install_dir), Ok(meta)) if meta.len() <= 256 * 1024 => {
+                        std::fs::read_to_string(&path)
+                            .map(|text| {
+                                text.to_lowercase().contains(
+                                    &install_dir
+                                        .to_string_lossy()
+                                        .to_lowercase()
+                                        .replace('/', "\\"),
+                                )
+                            })
+                            .unwrap_or(false)
+                    }
+                    _ => false,
+                }
+            } else {
+                false
+            };
+            if name_hit || content_hit {
+                push_leftover(
+                    &mut out,
+                    &mut seen,
+                    Leftover {
+                        kind: "file".into(),
+                        label: format!("시작 프로그램 {stem}"),
+                        size_kb: leftover_size_kb(&path),
+                        path: path.to_string_lossy().to_string(),
+                        confidence: "low".into(),
+                        reason: if content_hit {
+                            "시작 스크립트 내용에 설치 폴더가 언급돼 있어요".into()
+                        } else {
+                            "시작 프로그램 파일 이름이 프로그램 이름과 일치해요".into()
+                        },
+                        ..Default::default()
                     },
                 );
             }
         }
     }
     out
+}
+
+/// 레지스트리 키 한 조각으로 쓸 수 있는지 검사한다. 파일명 규칙과 달리
+/// ':', '?', '*', 끝 점/공백, CON 같은 예약 이름도 키 이름으로는 허용하고
+/// 구분자(\\)와 제어문자, '.'/'..'만 거부한다.
+#[allow(dead_code)]
+fn validate_registry_key_component(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.chars().count() > 255
+        || name.chars().any(|c| c == '\\' || c.is_control())
+    {
+        return Err(format!("허용되지 않은 레지스트리 키 이름이에요: {name}"));
+    }
+    Ok(())
 }
 
 /// 남은 Uninstall 키, Software 레지스트리 키, 시작 프로그램(Run) 검사.
@@ -3692,7 +5947,7 @@ fn scan_registry(query: &LeftoverQuery) -> Vec<Leftover> {
     use winreg::RegKey;
 
     let mut out = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = HashMap::new();
     let name = query.name.trim();
     let publisher = query.publisher.trim();
     let name_generic = is_generic_name(name);
@@ -3700,10 +5955,10 @@ fn scan_registry(query: &LeftoverQuery) -> Vec<Leftover> {
     let name_norm = normalize(name);
     let publisher_norm = normalize(publisher);
     let name_tokens = significant_name_tokens(name);
-    let install = install_dir(query);
-    // 이름/게시자를 레지스트리 키 조각으로 쓸 때는 단일 조각만 허용한다.
-    let name_ok = validate_single_path_component(name).is_ok();
-    let publisher_ok = validate_single_path_component(publisher).is_ok();
+    let install = install_dir_for_matching(query);
+    // 이름/게시자를 레지스트리 키 조각으로 쓸 때는 키 이름 규칙으로 본다.
+    let name_ok = validate_registry_key_component(name).is_ok();
+    let publisher_ok = validate_registry_key_component(publisher).is_ok();
 
     let hives: [(&str, RegKey); 2] = [
         ("HKLM", RegKey::predef(HKEY_LOCAL_MACHINE)),
@@ -3729,7 +5984,8 @@ fn scan_registry(query: &LeftoverQuery) -> Vec<Leftover> {
                         path: format!("{hive_name}|{path}"),
                         confidence: "medium".into(),
                         reason: "삭제 후에도 프로그램 등록 정보가 남아 있어요".into(),
-                    },
+                    ..Default::default()
+                },
                 );
             }
         }
@@ -3753,7 +6009,8 @@ fn scan_registry(query: &LeftoverQuery) -> Vec<Leftover> {
         if name_ok {
             key_candidates.push((
                 format!(r"{prefix}\{name}"),
-                if name_generic { "low" } else { "medium" },
+                // 이름만으로는 약한 근거라 low 표시 전용.
+                "low",
                 "프로그램 이름과 같은 레지스트리 키가 남아 있어요".into(),
             ));
         }
@@ -3771,7 +6028,8 @@ fn scan_registry(query: &LeftoverQuery) -> Vec<Leftover> {
                         path: format!("{hive_name}|{path}"),
                         confidence: confidence.to_string(),
                         reason: reason.clone(),
-                    },
+                    ..Default::default()
+                },
                 );
             }
         }
@@ -3792,6 +6050,10 @@ fn scan_registry(query: &LeftoverQuery) -> Vec<Leftover> {
                 continue;
             };
             for (value_name, _) in key.enum_values().filter_map(|r| r.ok()) {
+                // 기본값(빈 이름)은 삭제할 수 없어 올리지 않는다.
+                if value_name.trim().is_empty() {
+                    continue;
+                }
                 let data: String = key
                     .get_value::<String, _>(&value_name)
                     .unwrap_or_default();
@@ -3799,6 +6061,15 @@ fn scan_registry(query: &LeftoverQuery) -> Vec<Leftover> {
                     .as_ref()
                     .map(|dir| command_exe_in_install(&data, dir))
                     .unwrap_or(false);
+                // 대상을 읽을 수 있고 설치 폴더 밖이면 약한 근거 후보 제외.
+                if !exe_in_install
+                    && target_readable_outside_install(
+                        command_target_path(&data).as_deref(),
+                        install.as_deref(),
+                    )
+                {
+                    continue;
+                }
                 let name_conf = higher_confidence(
                     name_match_confidence(&value_name, &name_norm, name_generic),
                     token_match_confidence(&value_name, &name_tokens, exe_in_install),
@@ -3829,7 +6100,8 @@ fn scan_registry(query: &LeftoverQuery) -> Vec<Leftover> {
                         ),
                         confidence: confidence.into(),
                         reason: "시작 프로그램 등록이 남아 있어요".into(),
-                    },
+                    ..Default::default()
+                },
                 );
             }
         }
@@ -3844,6 +6116,30 @@ fn scan_registry(_query: &LeftoverQuery) -> Vec<Leftover> {
 }
 
 
+/// Windows 시스템 이벤트 채널인지 검사한다. 이런 채널은 공급자가
+/// 일치해도 삭제 후보로 올리지 않고 삭제도 거부한다.
+fn is_system_winevt_channel(channel: &str) -> bool {
+    let lower = channel.trim().to_lowercase();
+    const SYSTEM_CHANNELS: [&str; 12] = [
+        "application",
+        "system",
+        "security",
+        "setup",
+        "forwardedevents",
+        "hardwareevents",
+        "internet explorer",
+        "key management service",
+        "windows powershell",
+        "microsoft-windows-powershell/operational",
+        "microsoft-windows-powershell/admin",
+        "microsoft-windows-powershell/analytic",
+    ];
+    SYSTEM_CHANNELS.contains(&lower.as_str())
+        || lower.starts_with("microsoft-windows-")
+        || lower.starts_with("microsoft-ie-")
+        || lower.starts_with("microsoft-windows/")
+}
+
 /// 레지스트리 심층 검사: SOFTWARE 1~2단계 이름 매칭, Classes/CLSID,
 /// App Paths, SharedDLLs, Shell Extensions, ContextMenuHandlers, MuiCache.
 #[cfg(windows)]
@@ -3852,25 +6148,33 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
     use winreg::RegKey;
 
     let mut out = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = HashMap::new();
     let name_generic = is_generic_name(&query.name);
     let publisher_generic = is_generic_name(&query.publisher);
     let name_norm = normalize(&query.name);
     let publisher_norm = normalize(&query.publisher);
     // 경로 포함 매칭은 부분 문자열이 아니라 경계 검사로 한다.
     // 명령 값은 실행 파일 경로만, 경로 값은 그 경로 자체만 본다.
-    let install = install_dir(query);
+    // COM/성능 카운터/이벤트 공급자 등은 대상이 Windows 폴더 밖일 때만
+    // 후보로 올린다 (시스템 등록 보호).
+    let install = install_dir_for_matching(query);
     let command_match = |data: &str| {
-        install
-            .as_ref()
-            .map(|dir| command_exe_in_install(data, dir))
-            .unwrap_or(false)
+        match (command_target_path(data), &install) {
+            (Some(target), Some(dir)) => {
+                path_is_within(&target, dir)
+                    && !path_is_within(&target, &windows_root())
+            }
+            _ => false,
+        }
     };
     let path_match = |data: &str| {
-        install
-            .as_ref()
-            .map(|dir| data_path_in_install(data, dir))
-            .unwrap_or(false)
+        match (data_target_path(data), &install) {
+            (Some(target), Some(dir)) => {
+                path_is_within(&target, dir)
+                    && !path_is_within(&target, &windows_root())
+            }
+            _ => false,
+        }
     };
     // "MSI Afterburner 4.6.6"처럼 버전이 붙으면 전체 이름으로는 키와 안 맞는다.
     // 핵심 단어(afterburner)로도 찾되, 게시자 폴더 자체는 통째로 지우지 않는다.
@@ -3902,6 +6206,9 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
             for first in root.enum_keys().filter_map(|r| r.ok()) {
                 // 카테고리별 상한: 이 카테고리가 차도 다른 카테고리는 계속 본다.
                 if out.len() - category_start >= 200 {
+                    note_scan_warning(
+                        "일부 검사 카테고리가 상한(200개)에 닿아 나머지를 표시하지 않았어요.",
+                    );
                     break;
                 }
                 let first_lower = first.to_lowercase();
@@ -3933,7 +6240,8 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                             path: format!(r"{hive_name}|{prefix}\{first}"),
                             confidence: conf.into(),
                             reason: "프로그램/게시자 이름과 일치하는 레지스트리 키예요".into(),
-                        });
+                    ..Default::default()
+                });
                         continue; // 1단계가 통째로 지워지면 2단계는 중복
                     }
                 }
@@ -3942,7 +6250,12 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                     for second in first_key.enum_keys().filter_map(|r| r.ok()) {
                         // 게시자 폴더 아래면 토큰+게시자 근거로 medium 가능.
                         let second_conf = higher_confidence(
-                            name_match_confidence(&second, &name_norm, name_generic),
+                            name_match_with_publisher_context(
+                                &second,
+                                &name_norm,
+                                name_generic,
+                                first_is_publisher,
+                            ),
                             token_match_confidence(&second, &name_tokens, first_is_publisher),
                         );
                         if let Some(conf) = second_conf {
@@ -3953,7 +6266,8 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                                 path: format!(r"{hive_name}|{prefix}\{first}\{second}"),
                                 confidence: conf.into(),
                                 reason: "프로그램/게시자 이름과 일치하는 레지스트리 키예요".into(),
-                            });
+                    ..Default::default()
+                });
                             continue;
                         }
                         // 게시자 폴더 아래 한 단계 더 (예: MSI\Gaming\Afterburner)
@@ -3963,7 +6277,12 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                             {
                                 for third in second_key.enum_keys().filter_map(|r| r.ok()) {
                                     let third_conf = higher_confidence(
-                                        name_match_confidence(&third, &name_norm, name_generic),
+                                        name_match_with_publisher_context(
+                                            &third,
+                                            &name_norm,
+                                            name_generic,
+                                            true,
+                                        ),
                                         token_match_confidence(&third, &name_tokens, true),
                                     );
                                     if let Some(third_conf) = third_conf {
@@ -3976,7 +6295,8 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                                             ),
                                             confidence: third_conf.into(),
                                             reason: "게시자 폴더 아래 프로그램 이름과 일치하는 레지스트리 키예요".into(),
-                                        });
+                    ..Default::default()
+                });
                                     }
                                 }
                             }
@@ -4020,7 +6340,8 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                         path: format!(r"{hive_name}|{prefix}\{sub}"),
                         confidence: conf.into(),
                         reason: "파일 연결/클래스 등록 이름이 일치해요".into(),
-                    });
+                    ..Default::default()
+                });
                 }
             }
         }
@@ -4036,6 +6357,9 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
             let category_start = out.len();
             for clsid in root.enum_keys().filter_map(|r| r.ok()) {
                 if out.len() - category_start >= 200 {
+                    note_scan_warning(
+                        "일부 검사 카테고리가 상한(200개)에 닿아 나머지를 표시하지 않았어요.",
+                    );
                     break;
                 }
                 let mut matched = false;
@@ -4056,7 +6380,8 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                         path: format!(r"{hive_name}|{prefix}\{clsid}"),
                         confidence: "high".into(),
                         reason: "COM 서버 경로가 설치 폴더를 가리켜요".into(),
-                    });
+                    ..Default::default()
+                });
                 }
             }
         }
@@ -4075,7 +6400,16 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                     .and_then(|k| k.get_value::<String, _>(""))
                     .unwrap_or_default();
                 let stem = sub.trim_end_matches(".exe").trim_end_matches(".EXE");
-                // 데이터 경로가 설치 폴더일 때만 high, 게시자 이름만이면 low.
+                // 대상을 읽을 수 있고 설치 폴더 밖이면 약한 근거 후보 제외.
+                if !path_match(&data)
+                    && target_readable_outside_install(
+                        data_target_path(&data).as_deref(),
+                        install.as_deref(),
+                    )
+                {
+                    continue;
+                }
+                // 데이터 경로가 설치 폴더일 때만 high, 이름/게시자만이면 low.
                 let conf = if path_match(&data) {
                     Some("high")
                 } else {
@@ -4092,7 +6426,8 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                         path: format!(r"{hive_name}|{prefix}\{sub}"),
                         confidence: conf.into(),
                         reason: "App Paths 등록이 설치 폴더를 가리켜요".into(),
-                    });
+                    ..Default::default()
+                });
                 }
             }
         }
@@ -4134,7 +6469,8 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                         reason: format!(
                             "SharedDLLs 등록 경로가 설치 폴더예요 (참조 횟수 {ref_count})"
                         ),
-                    });
+                    ..Default::default()
+                });
                 }
             }
         }
@@ -4153,6 +6489,7 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                         token_match_confidence(&data, &name_tokens, false),
                     );
                     if value_name.trim().starts_with('{') {
+                        let mut server_readable_outside = false;
                         for server in ["InprocServer32", "LocalServer32"] {
                             if let Ok(server_key) = hive.open_subkey(format!(
                                 r"SOFTWARE\Classes\CLSID\{}\{server}",
@@ -4162,9 +6499,20 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                                     server_key.get_value::<String, _>("").unwrap_or_default();
                                 if command_match(&server_data) {
                                     conf = Some("high");
+                                    server_readable_outside = false;
                                     break;
                                 }
+                                if target_readable_outside_install(
+                                    command_target_path(&server_data).as_deref(),
+                                    install.as_deref(),
+                                ) {
+                                    server_readable_outside = true;
+                                }
                             }
+                        }
+                        // COM 서버가 설치 폴더 밖으로 확인되면 약한 근거 제외.
+                        if server_readable_outside && conf != Some("high") {
+                            conf = None;
                         }
                     }
                     if let Some(conf) = conf {
@@ -4182,7 +6530,8 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                             ),
                             confidence: conf.into(),
                             reason: "탐색기 확장 승인 목록에 등록이 남아 있어요".into(),
-                        });
+                    ..Default::default()
+                });
                     }
                 }
             }
@@ -4217,6 +6566,7 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                             .and_then(|k| k.get_value::<String, _>(""))
                             .unwrap_or_default();
                         if clsid.starts_with('{') {
+                            let mut server_readable_outside = false;
                             for server in ["InprocServer32", "LocalServer32"] {
                                 if let Ok(key) = hive.open_subkey(format!(
                                     r"SOFTWARE\Classes\CLSID\{clsid}\{server}"
@@ -4225,9 +6575,19 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                                         key.get_value::<String, _>("").unwrap_or_default();
                                     if command_match(&data) {
                                         conf = Some("high");
+                                        server_readable_outside = false;
                                         break;
                                     }
+                                    if target_readable_outside_install(
+                                        command_target_path(&data).as_deref(),
+                                        install.as_deref(),
+                                    ) {
+                                        server_readable_outside = true;
+                                    }
                                 }
+                            }
+                            if server_readable_outside && conf != Some("high") {
+                                conf = None;
                             }
                         }
                     }
@@ -4239,7 +6599,8 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                             path: format!(r"{hive_name}|{prefix}\{sub}"),
                             confidence: conf.into(),
                             reason: "우클릭 메뉴 확장 등록이 남아 있어요".into(),
-                        });
+                    ..Default::default()
+                });
                     }
                 }
             }
@@ -4263,7 +6624,8 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                             ),
                             confidence: "medium".into(),
                             reason: "실행 기록(MuiCache)에 설치 폴더 경로가 남아 있어요".into(),
-                        });
+                    ..Default::default()
+                });
                     }
                 }
             }
@@ -4277,6 +6639,7 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                 let category_start = out.len();
                 for guid in root.enum_keys().filter_map(|r| r.ok()) {
                     if out.len() - category_start >= 200 {
+                        note_scan_warning("일부 검사 카테고리가 상한(200개)에 닿아 나머지를 표시하지 않았어요.");
                         break;
                     }
                     let Ok(guid_key) = root.open_subkey(&guid) else {
@@ -4322,7 +6685,8 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                             path: format!(r"{hive_name}|{prefix}\TypeLib\{guid}"),
                             confidence: "high".into(),
                             reason: "COM TypeLib 경로가 설치 폴더를 가리켜요".into(),
-                        });
+                    ..Default::default()
+                });
                     } else {
                         for version in matched_versions {
                             push_leftover(&mut out, &mut seen, Leftover {
@@ -4334,7 +6698,8 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                                 ),
                                 confidence: "high".into(),
                                 reason: "COM TypeLib 경로가 설치 폴더를 가리켜요".into(),
-                            });
+                    ..Default::default()
+                });
                         }
                     }
                 }
@@ -4345,6 +6710,7 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                 let category_start = out.len();
                 for iid in root.enum_keys().filter_map(|r| r.ok()) {
                     if out.len() - category_start >= 200 {
+                        note_scan_warning("일부 검사 카테고리가 상한(200개)에 닿아 나머지를 표시하지 않았어요.");
                         break;
                     }
                     let mut matched = false;
@@ -4373,7 +6739,8 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                             path: format!(r"{hive_name}|{prefix}\Interface\{iid}"),
                             confidence: "high".into(),
                             reason: "COM 인터페이스 등록이 설치 폴더를 가리켜요".into(),
-                        });
+                    ..Default::default()
+                });
                     }
                 }
             }
@@ -4403,7 +6770,8 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                                 path: format!(r"{hive_name}|{prefix}\AppID\{sub}"),
                                 confidence: "high".into(),
                                 reason: "COM AppID 등록이 설치 폴더를 가리켜요".into(),
-                            });
+                    ..Default::default()
+                });
                         }
                     }
                 }
@@ -4434,6 +6802,16 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                     continue;
                 }
                 let command_in_install = command_match(&command);
+                // 실행 파일을 읽을 수 있고 설치 폴더 밖이면 이름만으로
+                // 후보에 올리지 않는다.
+                if !command_in_install
+                    && target_readable_outside_install(
+                        command_target_path(&command).as_deref(),
+                        install.as_deref(),
+                    )
+                {
+                    continue;
+                }
                 let name_conf = higher_confidence(
                     name_match_confidence(sub, &name_norm, name_generic),
                     token_match_confidence(sub, &name_tokens, false),
@@ -4466,6 +6844,7 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                     } else {
                         "파일 연결 ProgID 이름이 일치해요 (실행 명령은 설치 폴더가 아니에요)".into()
                     },
+                    ..Default::default()
                 });
             }
             if progids.is_empty() {
@@ -4473,6 +6852,10 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
             }
             for sub in &subs {
                 if !sub.starts_with('.') {
+                    continue;
+                }
+                // 보호 확장자(.exe 등)는 삭제 검증에서 거부되므로 올리지 않는다.
+                if is_protected_classes_name(&sub.to_lowercase()) {
                     continue;
                 }
                 let default_progid = hive
@@ -4497,7 +6880,9 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                     .iter()
                     .all(|n| progids.contains_key(&n.to_lowercase()));
                 if let Some(&conf) = progids.get(&default_progid) {
-                    if only_ours {
+                    // 확장자 키 통째 삭제는 실행 파일이 설치 폴더일 때
+                    // (high)만 허용한다. 약한 근거면 아래 값 항목만 본다.
+                    if only_ours && conf == "high" {
                         // 이 확장자 연결이 프로그램 전용일 때만 키 전체를 지운다.
                         push_leftover(&mut out, &mut seen, Leftover {
                             kind: "registry".into(),
@@ -4506,7 +6891,8 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                             path: format!(r"{hive_name}|{prefix}\{sub}"),
                             confidence: conf.into(),
                             reason: "확장자 연결이 삭제한 프로그램만 가리켜요".into(),
-                        });
+                    ..Default::default()
+                });
                         continue;
                     }
                 }
@@ -4527,7 +6913,8 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                         ),
                         confidence: conf.into(),
                         reason: "확장자 연결 목록에 프로그램 항목이 남아 있어요".into(),
-                    });
+                    ..Default::default()
+                });
                 }
             }
         }
@@ -4540,6 +6927,12 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
             r"SOFTWARE\WOW6432Node\Microsoft\Edge\NativeMessagingHosts",
             r"SOFTWARE\Mozilla\NativeMessagingHosts",
             r"SOFTWARE\WOW6432Node\Mozilla\NativeMessagingHosts",
+            r"SOFTWARE\BraveSoftware\Brave-Browser\NativeMessagingHosts",
+            r"SOFTWARE\WOW6432Node\BraveSoftware\Brave-Browser\NativeMessagingHosts",
+            r"SOFTWARE\Vivaldi\NativeMessagingHosts",
+            r"SOFTWARE\WOW6432Node\Vivaldi\NativeMessagingHosts",
+            r"SOFTWARE\Chromium\NativeMessagingHosts",
+            r"SOFTWARE\WOW6432Node\Chromium\NativeMessagingHosts",
         ] {
             let Ok(root) = hive.open_subkey(prefix) else {
                 continue;
@@ -4557,7 +6950,8 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                         path: format!(r"{hive_name}|{prefix}\{sub}"),
                         confidence: "high".into(),
                         reason: "브라우저 네이티브 호스트 manifest가 설치 폴더예요".into(),
-                    });
+                    ..Default::default()
+                });
                 }
             }
         }
@@ -4582,7 +6976,8 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                             ),
                             confidence: "high".into(),
                             reason: "성능 카운터 DLL이 설치 폴더를 가리켜요".into(),
-                        });
+                    ..Default::default()
+                });
                     }
                 }
             }
@@ -4616,7 +7011,8 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                             ),
                             confidence: "high".into(),
                             reason: "이벤트 공급자 파일이 설치 폴더를 가리켜요".into(),
-                        });
+                    ..Default::default()
+                });
                     }
                 }
             }
@@ -4625,6 +7021,10 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                     .open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\WINEVT\Channels")
                 {
                     for channel in root.enum_keys().filter_map(|r| r.ok()) {
+                        // 시스템 채널은 공급자가 일치해도 후보로 올리지 않는다.
+                        if is_system_winevt_channel(&channel) {
+                            continue;
+                        }
                         let owner = hive
                             .open_subkey(format!(
                                 r"SOFTWARE\Microsoft\Windows\CurrentVersion\WINEVT\Channels\{channel}"
@@ -4641,7 +7041,8 @@ fn scan_registry_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                                 ),
                                 confidence: "high".into(),
                                 reason: "이벤트 채널이 삭제한 프로그램 공급자 소유예요".into(),
-                            });
+                    ..Default::default()
+                });
                         }
                     }
                 }
@@ -4664,8 +7065,8 @@ fn scan_env_path(query: &LeftoverQuery) -> Vec<Leftover> {
     use winreg::RegKey;
 
     let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let Some(install) = install_dir(query) else {
+    let mut seen = HashMap::new();
+    let Some(install) = install_dir_for_matching(query) else {
         return out;
     };
     let targets: [(&str, RegKey, &str); 2] = [
@@ -4698,6 +7099,7 @@ fn scan_env_path(query: &LeftoverQuery) -> Vec<Leftover> {
                     ),
                     confidence: "high".into(),
                     reason: "환경 변수 PATH에 설치 폴더가 남아 있어요".into(),
+                    ..Default::default()
                 });
             }
         }
@@ -4715,12 +7117,12 @@ fn scan_env_path(_query: &LeftoverQuery) -> Vec<Leftover> {
 /// 게시자 폴더 자체는 올리지 않고 그 아래 프로그램 폴더만 본다.
 fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
     let mut out = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = HashMap::new();
     let name_generic = is_generic_name(&query.name);
     let name_norm = normalize(&query.name);
     let publisher_norm = normalize(&query.publisher);
     let pub_tokens = publisher_tokens(&query.publisher);
-    let install = install_dir(query);
+    let install = install_dir_for_matching(query);
     let name_tokens = significant_name_tokens(&query.name);
 
     // (경로, 표시 이름, 사용자 파일 폴더인지)
@@ -4763,12 +7165,21 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
     bases.retain(|(base, _, _)| base_seen.insert(normalize_path_for_compare(base)));
 
     for (base, base_label, user_content) in &bases {
+        // TEMP가 Windows\Temp를 가리키는 등 Windows 폴더 아래 베이스는
+        // 삭제 검증에서 거부되므로 검사하지 않는다.
+        if path_is_within(base, &windows_root()) {
+            continue;
+        }
         let category_start = out.len();
         let Ok(entries) = std::fs::read_dir(base) else {
+            if base.is_dir() {
+                note_scan_warning(format!("{base_label} 폴더를 읽지 못해 검사를 건너뛰었어요."));
+            }
             continue;
         };
         for entry in entries.filter_map(|e| e.ok()) {
             if out.len() - category_start >= 200 {
+                note_scan_warning("일부 검사 카테고리가 상한(200개)에 닿아 나머지를 표시하지 않았어요.");
                 break;
             }
             let path = entry.path();
@@ -4807,8 +7218,18 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                             .unwrap_or_else(|| child_name.clone());
                         let conf = higher_confidence(
                             higher_confidence(
-                                name_match_confidence(&child_name, &name_norm, name_generic),
-                                name_match_confidence(&child_stem, &name_norm, name_generic),
+                                name_match_with_publisher_context(
+                                    &child_name,
+                                    &name_norm,
+                                    name_generic,
+                                    true,
+                                ),
+                                name_match_with_publisher_context(
+                                    &child_stem,
+                                    &name_norm,
+                                    name_generic,
+                                    true,
+                                ),
                             ),
                             higher_confidence(
                                 token_match_confidence(&child_name, &name_tokens, true),
@@ -4825,7 +7246,8 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                                 reason: format!(
                                     "{base_label} 게시자 폴더 아래 이름이 일치하는 항목이 있어요"
                                 ),
-                            });
+                    ..Default::default()
+                });
                         }
                     }
                 }
@@ -4840,9 +7262,10 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                     .map(|e| e.to_string_lossy().to_lowercase() == "lnk")
                     .unwrap_or(false);
                 if !is_lnk
-                    && !name_generic
-                    && (normalize(&entry_name) == name_norm || normalize(&stem) == name_norm)
+                    && (normalize(&entry_name) == name_norm
+                        || normalize(&stem) == name_norm)
                 {
+                    // 일반명/짧은 이름도 전체 정확 일치면 low 표시 전용이다.
                     Some("low")
                 } else {
                     None
@@ -4867,6 +7290,7 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                     path: path.to_string_lossy().to_string(),
                     confidence: conf.into(),
                     reason: format!("{base_label}에 이름이 일치하는 항목이 있어요"),
+                    ..Default::default()
                 });
             }
         }
@@ -4881,7 +7305,9 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
     ];
     let mut exe_stems: Vec<String> = Vec::new();
     if let Some(install_dir_path) = &install {
-        if let Ok(entries) = std::fs::read_dir(install_dir_path) {
+        // UNC 설치 폴더는 네트워크 접근을 피하려 읽지 않는다.
+        if !is_unc_path(install_dir_path) {
+            if let Ok(entries) = std::fs::read_dir(install_dir_path) {
             for entry in entries.filter_map(|e| e.ok()) {
                 let path = entry.path();
                 if path.extension().map(|e| e.to_string_lossy().to_lowercase() == "exe").unwrap_or(false) {
@@ -4890,6 +7316,7 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                     }
                 }
             }
+            }
         }
     }
     let prefetch = windows_root().join("Prefetch");
@@ -4897,6 +7324,7 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
         let category_start = out.len();
         for entry in entries.filter_map(|e| e.ok()) {
             if out.len() - category_start >= 200 {
+                note_scan_warning("일부 검사 카테고리가 상한(200개)에 닿아 나머지를 표시하지 않았어요.");
                 break;
             }
             let path = entry.path();
@@ -4921,8 +7349,11 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                 && (exe_norm == name_norm || name_boundary_match(&exe_part, &name_norm));
             let token_conf = token_match_confidence(&exe_part, &name_tokens, false);
             let install_exe_match = exe_stems.iter().any(|e| e == &exe_norm);
-            let conf = if name_match {
+            let conf = if install_exe_match && !generic_exe && name_match {
                 Some("medium")
+            } else if name_match {
+                // 이름만으로는 약한 근거라 low.
+                Some("low")
             } else if install_exe_match && !generic_exe {
                 Some("medium")
             } else if token_conf.is_some() && !generic_exe {
@@ -4938,6 +7369,7 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                     path: path.to_string_lossy().to_string(),
                     confidence: conf.into(),
                     reason: "Prefetch 실행 기록이 남아 있어요".into(),
+                    ..Default::default()
                 });
             }
         }
@@ -4953,20 +7385,26 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                     continue;
                 }
                 let stem = path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                let target_match = install
-                    .as_ref()
-                    .map(|dir| shortcut_target_in_install(&path, dir))
-                    .unwrap_or(false);
+                let link_target = shortcut_linkinfo_target(&path);
+                let target_match = match (&link_target, &install) {
+                    (Some(target), Some(dir)) => path_is_within(target, dir),
+                    _ => false,
+                };
+                let target_outside = target_readable_outside_install(
+                    link_target.as_deref(),
+                    install.as_deref(),
+                );
                 let exact_name = !name_generic && normalize(&stem) == name_norm;
-                if target_match || exact_name {
+                if target_match || (exact_name && !target_outside) {
                     push_leftover(&mut out, &mut seen, Leftover {
                         kind: "shortcut".into(),
                         label: stem,
                         size_kb: leftover_size_kb(&path),
                         path: path.to_string_lossy().to_string(),
-                        confidence: if target_match { "medium" } else { "low" }.into(),
+                        confidence: if target_match { "high" } else { "low" }.into(),
                         reason: "최근 항목 바로가기가 남아 있어요".into(),
-                    });
+                    ..Default::default()
+                });
                 }
             }
         }
@@ -4997,7 +7435,8 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                 path: path.to_string_lossy().to_string(),
                 confidence: "high".into(),
                 reason: "Windows Installer 캐시 폴더가 남아 있어요".into(),
-            });
+                    ..Default::default()
+                });
         }
     }
     // 이름이 일치하는 Installer 하위 폴더 (토큰만이면 low)
@@ -5009,17 +7448,15 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                     continue;
                 }
                 let entry_name = entry.file_name().to_string_lossy().to_string();
+                // GUID 폴더만 삭제 검증이 허용하므로 그 외는 올리지 않는다.
+                if !is_guid_segment(&entry_name) {
+                    continue;
+                }
                 let conf = higher_confidence(
                     name_match_confidence(&entry_name, &name_norm, name_generic),
                     token_match_confidence(&entry_name, &name_tokens, false),
                 );
-                // 경계 일치(low)는 Installer 캐시 특성상 medium으로 본다.
-                let conf = match conf {
-                    Some("low") if name_boundary_match(&entry_name, &name_norm) => {
-                        Some("medium")
-                    }
-                    other => other,
-                };
+                // 이름/토큰만으로는 약한 근거라 low를 유지한다.
                 if let Some(conf) = conf {
                     push_leftover(&mut out, &mut seen, Leftover {
                         kind: "folder".into(),
@@ -5028,7 +7465,8 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                         path: path.to_string_lossy().to_string(),
                         confidence: conf.into(),
                         reason: "Windows Installer 폴더에 이름이 일치하는 항목이 있어요".into(),
-                    });
+                    ..Default::default()
+                });
                 }
             }
         }
@@ -5051,6 +7489,9 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
             let mut stack: Vec<(PathBuf, usize)> = vec![(base, 0)];
             while let Some((dir, depth)) = stack.pop() {
                 if out.len() - category_start >= 200 {
+                    note_scan_warning(
+                        "일부 검사 카테고리가 상한(200개)에 닿아 나머지를 표시하지 않았어요.",
+                    );
                     break;
                 }
                 let parent_is_publisher = dir
@@ -5076,7 +7517,12 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                         .unwrap_or(false);
                     let conf = if depth >= 1 {
                         higher_confidence(
-                            name_match_confidence(&entry_name, &name_norm, name_generic),
+                            name_match_with_publisher_context(
+                                &entry_name,
+                                &name_norm,
+                                name_generic,
+                                parent_is_publisher,
+                            ),
                             token_match_confidence(
                                 &entry_name,
                                 &name_tokens,
@@ -5087,14 +7533,6 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                         None
                     };
                     if let Some(conf) = conf {
-                        // 전체 이름 경계 일치는 AppData 안에서는 medium으로 본다.
-                        let conf = if conf == "low"
-                            && name_boundary_match(&entry_name, &name_norm)
-                        {
-                            "medium"
-                        } else {
-                            conf
-                        };
                         let is_dir = path.is_dir() && !is_symlink;
                         push_leftover(&mut out, &mut seen, Leftover {
                             kind: if is_dir { "folder" } else { "file" }.into(),
@@ -5103,7 +7541,8 @@ fn scan_filesystem_deep(query: &LeftoverQuery) -> Vec<Leftover> {
                             path: path.to_string_lossy().to_string(),
                             confidence: conf.into(),
                             reason: "AppData 하위에 프로그램 이름이 포함된 항목이 있어요".into(),
-                        });
+                    ..Default::default()
+                });
                         continue;
                     }
                     if depth < 2 && path.is_dir() && !is_symlink {
@@ -5146,13 +7585,96 @@ fn revalidate_leftover_query(mut query: LeftoverQuery) -> LeftoverQuery {
                 // 게시자/설치 위치는 레지스트리에 없으면 프론트 값을 믿지 않는다.
                 query.publisher = get("Publisher");
                 query.install_location = get("InstallLocation");
+                query.uninstall_string = get("UninstallString");
+                query.display_icon = get("DisplayIcon");
             }
         }
     }
-    if sanitized_install_location(&query.install_location).is_none() {
+    // UNC 설치 위치는 경로 매칭용으로 유지하고, 상대/공유 부모 등
+    // 매칭조차 못 하는 값만 비운다.
+    if install_location_for_matching(&query.install_location).is_none() {
         query.install_location = String::new();
     }
     query
+}
+
+/// 검사 취소 세대. cancel_scan_leftovers가 올리면 진행 중인 검사가
+/// 부분 결과를 버리고 취소 오류로 끝난다(카테고리 스레드는 버려짐).
+static SCAN_CANCEL_GEN: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// 스캔 항목이 삭제 검증(형식/보호 대상)에서 거부될 항목인지 검사한다.
+/// 근거 재검증(설치 폴더 대조)은 삭제 시점에 따로 하며, 여기서는
+/// "올려도 삭제가 거부되는" 항목을 스캔에서 제외하기 위한 것이다.
+#[cfg(windows)]
+fn leftover_passes_delete_validation(item: &Leftover) -> bool {
+    match item.kind.as_str() {
+        "folder" | "file" | "shortcut" => {
+            let raw = PathBuf::from(item.path.trim().trim_matches('"'));
+            match std::fs::symlink_metadata(&raw) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    validate_link_delete(&raw).is_ok()
+                }
+                Ok(_) => validate_fs_delete(&item.path).is_ok(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+                Err(_) => false,
+            }
+        }
+        "registry" => match item.path.split_once('|') {
+            Some((hive, path)) => validate_registry_delete(hive, path).is_ok(),
+            None => false,
+        },
+        "startup" => match split_reg_value_item(&item.path) {
+            Some((hive, key_path, value_name)) => {
+                !value_name.trim().is_empty() && is_startup_run_key(hive, key_path)
+            }
+            None => false,
+        },
+        "regvalue" => match split_reg_value_item(&item.path) {
+            Some((hive, key_path, value_name)) => {
+                !value_name.trim().is_empty()
+                    && validate_registry_value_delete(hive, key_path).is_ok()
+            }
+            None => false,
+        },
+        "envpath" => {
+            // HKLM|...Environment::Path::<구간> 형식만 허용한다.
+            let Some((hive, rest)) = item.path.split_once('|') else {
+                return false;
+            };
+            let Some((key_and_value, segment)) = rest.rsplit_once("::") else {
+                return false;
+            };
+            let Some((key_path, value_name)) = key_and_value.rsplit_once("::") else {
+                return false;
+            };
+            value_name == "Path"
+                && !segment.trim().is_empty()
+                && ((hive == "HKLM"
+                    && key_path
+                        == r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")
+                    || (hive == "HKCU" && key_path == "Environment"))
+        }
+        "service" => validate_delete_external_name(&item.path, false)
+            .map(|name| !is_core_service(&name))
+            .unwrap_or(false),
+        "task" => validate_delete_external_name(&item.path, true)
+            .map(|name| {
+                let lower = format!("\\{}", name.trim_start_matches('\\').to_lowercase());
+                lower != "\\microsoft"
+                    && !lower.starts_with(r"\microsoft\")
+                    && !name.contains("..")
+                    && !name.contains(['*', '?'])
+            })
+            .unwrap_or(false),
+        "firewall" => validate_delete_external_name(&item.path, false)
+            .map(|name| {
+                !name.eq_ignore_ascii_case("all") && name != "*" && !name.contains('=')
+            })
+            .unwrap_or(false),
+        "driver" => is_published_driver_name(&item.path),
+        _ => false,
+    }
 }
 
 #[cfg(windows)]
@@ -5161,56 +7683,108 @@ fn scan_leftovers_impl(
     monitors: Vec<MonitorRecord>,
 ) -> Result<Vec<Leftover>, String> {
     let query = revalidate_leftover_query(query);
-    // 폴더/바로가기/레지스트리/서비스/작업/방화벽/심층 검사를 병렬로 돌린다.
-    let (folders, shortcuts, registry, services, tasks, firewall, reg_deep, fs_deep, envpath, drivers) =
-        std::thread::scope(|scope| {
-            let q = &query;
-            let h1 = scope.spawn(move || scan_folders(q));
-            let h2 = scope.spawn(move || scan_shortcuts(q));
-            let h3 = scope.spawn(move || scan_registry(q));
-            let h4 = scope.spawn(move || scan_services(q));
-            let h5 = scope.spawn(move || scan_tasks(q));
-            let h6 = scope.spawn(move || scan_firewall(q));
-            let h7 = scope.spawn(move || scan_registry_deep(q));
-            let h8 = scope.spawn(move || scan_filesystem_deep(q));
-            let h9 = scope.spawn(move || scan_env_path(q));
-            let h10 = scope.spawn(move || scan_drivers(q));
-            (
-                h1.join().unwrap_or_default(),
-                h2.join().unwrap_or_default(),
-                h3.join().unwrap_or_default(),
-                h4.join().unwrap_or_default(),
-                h5.join().unwrap_or_default(),
-                h6.join().unwrap_or_default(),
-                h7.join().unwrap_or_default(),
-                h8.join().unwrap_or_default(),
-                h9.join().unwrap_or_default(),
-                h10.join().unwrap_or_default(),
-            )
+    let cancel_gen = SCAN_CANCEL_GEN.load(std::sync::atomic::Ordering::SeqCst);
+    // 카테고리를 병렬로 돌리되 전체 타임아웃(120초)과 취소를 지원한다.
+    // 시간 안에 못 끝낸 카테고리는 경고와 함께 부분 결과로 반환한다.
+    type CategoryResult = (&'static str, Vec<Leftover>, Vec<String>);
+    let (tx, rx) = std::sync::mpsc::channel::<CategoryResult>();
+    let categories: Vec<(&'static str, fn(&LeftoverQuery) -> Vec<Leftover>)> = vec![
+        ("폴더", scan_folders),
+        ("바로가기", scan_shortcuts),
+        ("레지스트리", scan_registry),
+        ("서비스", scan_services),
+        ("예약 작업", scan_tasks),
+        ("방화벽", scan_firewall),
+        ("레지스트리 심층", scan_registry_deep),
+        ("파일시스템 심층", scan_filesystem_deep),
+        ("PATH", scan_env_path),
+        ("드라이버", scan_drivers),
+    ];
+    let total_categories = categories.len();
+    for (name, scan_fn) in categories {
+        let tx = tx.clone();
+        let query = query.clone();
+        std::thread::spawn(move || {
+            let _ = take_scan_warnings();
+            let items = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                scan_fn(&query)
+            }));
+            let (items, mut warnings) = match items {
+                Ok(items) => (items, take_scan_warnings()),
+                Err(_) => (
+                    Vec::new(),
+                    vec![format!("{name} 검사가 중단됐어요.")],
+                ),
+            };
+            warnings.dedup();
+            let _ = tx.send((name, items, warnings));
         });
+    }
+    drop(tx);
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let mut category_items: Vec<Vec<Leftover>> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut received = 0usize;
+    while received < total_categories {
+        if SCAN_CANCEL_GEN.load(std::sync::atomic::Ordering::SeqCst) != cancel_gen {
+            return Err("잔여 항목 검사가 취소됐어요.".into());
+        }
+        let wait = deadline
+            .saturating_duration_since(std::time::Instant::now())
+            .min(std::time::Duration::from_millis(500));
+        if wait.is_zero() {
+            warnings.push(format!(
+                "검사가 제한 시간(120초)을 넘어 {}개 카테고리 결과를 표시하지 않았어요.",
+                total_categories - received
+            ));
+            break;
+        }
+        match rx.recv_timeout(wait) {
+            Ok((_name, items, category_warnings)) => {
+                received += 1;
+                category_items.push(items);
+                for warning in category_warnings {
+                    if !warnings.contains(&warning) {
+                        warnings.push(warning);
+                    }
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
 
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
     // 설치 모니터링 기록을 먼저 넣어 확실한 항목으로 표시한다.
-    for item in monitor_leftovers(&query, &monitors)
+    // 병합 단계의 카테고리 상한(push_leftover)이 전체를 자르지 않게
+    // 상한을 넘는 병합은 아래 전체 상한에서 경고와 함께 처리한다.
+    let monitor_items = monitor_leftovers(&query, &monitors);
+    for warning in take_scan_warnings() {
+        if !warnings.contains(&warning) {
+            warnings.push(warning);
+        }
+    }
+    let mut out: Vec<Leftover> = Vec::new();
+    let mut index_by_key: HashMap<String, usize> = HashMap::new();
+    for item in monitor_items
         .into_iter()
-        .chain(folders)
-        .chain(shortcuts)
-        .chain(registry)
-        .chain(services)
-        .chain(tasks)
-        .chain(firewall)
-        .chain(reg_deep)
-        .chain(fs_deep)
-        .chain(envpath)
-        .chain(drivers)
+        .chain(category_items.into_iter().flatten())
     {
-        push_leftover(&mut out, &mut seen, item);
+        let key = format!("{}|{}", item.kind, item.path.to_lowercase());
+        if let Some(&index) = index_by_key.get(&key) {
+            if confidence_rank(&item.confidence)
+                > confidence_rank(&out[index].confidence)
+            {
+                out[index] = item;
+            }
+        } else {
+            index_by_key.insert(key, out.len());
+            out.push(item);
+        }
     }
     // 상위 폴더가 목록에 있으면 그 아래 하위 항목은 중복이라 제거하되,
     // 부모 신뢰도가 자식 이상일 때만 제거한다 (확실한 자식을 낮은 부모에
-    // 묻히게 하지 않기 위함). 병합 시 같은 항목은 push_leftover가
-    // 높은 신뢰도를 유지한다.
+    // 묻히게 하지 않기 위함).
     let folders: Vec<(PathBuf, u8)> = out
         .iter()
         .filter(|i| i.kind == "folder")
@@ -5234,6 +7808,15 @@ fn scan_leftovers_impl(
                 && path_is_within(&item_path, folder)
         })
     });
+    // 삭제 검증에서 거부될 항목은 올리지 않는다(개수는 경고로 고지).
+    let before_filter = out.len();
+    out.retain(|item| leftover_passes_delete_validation(item));
+    let dropped = before_filter - out.len();
+    if dropped > 0 {
+        warnings.push(format!(
+            "삭제할 수 없는 보호 항목 {dropped}개는 목록에서 제외했어요."
+        ));
+    }
     let rank = |c: &str| match c {
         "high" => 0,
         "medium" => 1,
@@ -5244,6 +7827,38 @@ fn scan_leftovers_impl(
             .cmp(&rank(&b.confidence))
             .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
     });
+    // 전체 상한: 확실한 항목부터 남기고 잘린 개수를 경고한다.
+    const SCAN_TOTAL_CAP: usize = 2000;
+    if out.len() > SCAN_TOTAL_CAP {
+        let excess = out.len() - SCAN_TOTAL_CAP;
+        out.truncate(SCAN_TOTAL_CAP);
+        warnings.push(format!(
+            "검사 항목이 전체 상한({SCAN_TOTAL_CAP}개)을 넘어 {excess}개를 표시하지 않았어요."
+        ));
+    }
+    // 삭제 시점 재검증 근거를 각 항목에 실어 프론트가 그대로 돌려보낸다.
+    for item in &mut out {
+        item.program_id = query.id.clone();
+        item.program_name = Some(query.name.clone());
+        item.publisher = Some(query.publisher.clone());
+        item.install_location = Some(query.install_location.clone());
+    }
+    // 검사 실패/상한 경고는 빈 결과와 구분되게 low 항목으로 표시한다.
+    // kind가 scan-warning이라 삭제 요청에 섞여도 삭제 검증에서 거부된다.
+    for (index, warning) in warnings.into_iter().enumerate() {
+        out.push(Leftover {
+            kind: "scan-warning".into(),
+            path: format!("scan-warning:{index}"),
+            label: "검사 경고".into(),
+            confidence: "low".into(),
+            reason: warning,
+            size_kb: None,
+            program_id: query.id.clone(),
+            program_name: Some(query.name.clone()),
+            publisher: Some(query.publisher.clone()),
+            install_location: Some(query.install_location.clone()),
+        });
+    }
     Ok(out)
 }
 
@@ -5264,6 +7879,13 @@ async fn scan_leftovers(
     tauri::async_runtime::spawn_blocking(move || scan_leftovers_impl(query, monitors))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// 진행 중인 잔여 항목 검사를 취소한다 (전부 취소된다).
+#[tauri::command]
+fn cancel_scan_leftovers() -> bool {
+    SCAN_CANCEL_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    true
 }
 
 // ---------------------------------------------------------------------------
@@ -5314,10 +7936,67 @@ fn run_powershell_timeout(
     script: &str,
     timeout_secs: u64,
 ) -> Result<(bool, String, String), String> {
+    let script = wrap_powershell_script(script);
     let mut cmd = std::process::Command::new(powershell_exe());
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
     let (ok, _code, stdout, stderr) = run_command_timeout(&mut cmd, timeout_secs)?;
     Ok((ok, stdout, stderr))
+}
+
+/// Start-Process -Verb RunAs 실패를 UAC 취소(1223)와 그 외 오류로
+/// 구분하는 PowerShell catch 조각. 마커를 stdout에 남긴다.
+const PS_ELEVATION_CATCH: &str = "catch { $code = 0; \
+     try { $code = [int]$_.Exception.NativeErrorCode } catch {}; \
+     if ($code -eq 0) { try { $code = [int]$_.Exception.InnerException.NativeErrorCode } catch {} }; \
+     if ($code -eq 1223) { Write-Output 'DOHWA_UAC_CANCELLED'; exit 1223 }; \
+     Write-Output ('DOHWA_ELEVATION_FAILED:' + $code + ':' + $_.Exception.Message); exit 1 }";
+
+/// 승격 스크립트 출력에서 UAC 취소/승격 실패를 구분한다.
+/// 반환: Some(오류 메시지)면 승격 자체 실패, None이면 자식 종료 코드로 판단.
+fn elevation_failure_message(stdout: &str) -> Option<String> {
+    for line in stdout.lines() {
+        let line = line.trim();
+        if line == "DOHWA_UAC_CANCELLED" {
+            return Some("관리자 권한 승인이 취소됐어요.".into());
+        }
+        if let Some(rest) = line.strip_prefix("DOHWA_ELEVATION_FAILED:") {
+            let mut parts = rest.splitn(2, ':');
+            let code = parts.next().unwrap_or_default().trim();
+            let message: String = parts
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .chars()
+                .take(200)
+                .collect();
+            return Some(if code.is_empty() || code == "0" {
+                format!("관리자 권한으로 실행하지 못했어요. {message}")
+            } else {
+                format!("관리자 권한으로 실행하지 못했어요. (오류 {code} {message})")
+            });
+        }
+    }
+    None
+}
+
+fn is_uac_cancelled(stdout: &str) -> bool {
+    stdout.lines().any(|line| line.trim() == "DOHWA_UAC_CANCELLED")
+}
+
+/// PowerShell 스크립트를 실행하고 종료 코드까지 반환한다.
+/// 환경변수는 (이름, 값) 목록으로 넘겨 스크립트 주입을 막는다.
+fn run_powershell_timeout_code(
+    script: &str,
+    timeout_secs: u64,
+    envs: &[(&str, &str)],
+) -> Result<(bool, Option<i32>, String, String), String> {
+    let script = wrap_powershell_script(script);
+    let mut cmd = std::process::Command::new(powershell_exe());
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+    for (name, value) in envs {
+        cmd.env(name, value);
+    }
+    run_command_timeout(&mut cmd, timeout_secs)
 }
 
 /// 명령 실패 메시지로 쓸 짧은 요약 (stderr 우선).
@@ -5439,7 +8118,7 @@ fn validate_delete_external_name(name: &str, allow_backslash: bool) -> Result<St
         return Err(validation_error("잘못된 이름이에요."));
     }
     if name.chars().any(|c| {
-        c == '"' || c == '\'' || c.is_control() || (!allow_backslash && (c == '\\' || c == '/'))
+        c == '"' || c.is_control() || (!allow_backslash && (c == '\\' || c == '/'))
     }) {
         return Err(validation_error("허용되지 않은 문자가 들어 있어요."));
     }
@@ -5459,6 +8138,63 @@ fn is_published_driver_name_delete(name: &str) -> bool {
         return false;
     };
     !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+}
+
+/// ProfileList에 등록된 다른 사용자 프로필 경로들 (본인 프로필 제외).
+/// 비표준 프로필 위치(D:\Profiles 등) 보호용이며 한 번만 읽어 캐시한다.
+fn other_user_profiles() -> Vec<PathBuf> {
+    static CACHE: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            #[allow(unused_mut)] // 비Windows에서는 채우지 않는다
+            let mut profiles = Vec::new();
+            #[cfg(windows)]
+            {
+                use winreg::enums::HKEY_LOCAL_MACHINE;
+                use winreg::RegKey;
+                let own = env_path("USERPROFILE").map(|p| {
+                    normalize_path_for_compare(
+                        &std::fs::canonicalize(&p).unwrap_or(p),
+                    )
+                });
+                let hive = RegKey::predef(HKEY_LOCAL_MACHINE);
+                if let Ok(root) = hive.open_subkey(
+                    r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList",
+                ) {
+                    for sid in root.enum_keys().filter_map(|r| r.ok()) {
+                        let Ok(key) = root.open_subkey(&sid) else {
+                            continue;
+                        };
+                        let Ok(raw) =
+                            key.get_value::<String, _>("ProfileImagePath")
+                        else {
+                            continue;
+                        };
+                        let path = PathBuf::from(expand_env(raw.trim()));
+                        if !is_absolute_windows_path(&path)
+                            || is_unc_path(&path)
+                        {
+                            continue;
+                        }
+                        let canonical_path =
+                            std::fs::canonicalize(&path).unwrap_or(path);
+                        if own.as_deref()
+                            == Some(
+                                normalize_path_for_compare(&canonical_path)
+                                    .as_str(),
+                            )
+                        {
+                            continue;
+                        }
+                        // 시스템 프로필(systemprofile 등)은 Windows 루트
+                        // 보호가 이미 담당한다.
+                        profiles.push(canonical_path);
+                    }
+                }
+            }
+            profiles
+        })
+        .clone()
 }
 
 /// canonicalize된(또는 링크 위치로 확정한) 경로가 삭제 보호 대상인지 검사한다.
@@ -5499,20 +8235,56 @@ fn validate_canonical_fs_path(canonical: &Path) -> Result<(), String> {
     if components.len() == 1 && ROOT_DENY_SELF.contains(&components[0].as_str()) {
         return Err(validation_error("시스템 폴더는 삭제할 수 없어요."));
     }
-    // Windows 폴더 아래는 전부 거부 (Prefetch .pf, Installer {GUID} 캐시만 예외)
-    if components.first().map(|c| c.as_str()) == Some("windows") {
-        let is_prefetch = components.len() == 3
-            && components[1] == "prefetch"
-            && components[2].ends_with(".pf");
-        let is_msi_cache = components.len() >= 3
-            && components[1] == "installer"
-            && is_guid_segment(&components[2]);
+    // 자격증명 폴더는 어느 위치에 있든 전체 보호한다.
+    if components
+        .iter()
+        .any(|c| matches!(c.as_str(), ".ssh" | ".gnupg" | ".aws"))
+    {
+        return Err(validation_error(
+            "자격증명 폴더(.ssh/.gnupg/.aws)는 삭제할 수 없어요.",
+        ));
+    }
+    // 실제 Windows 루트(GetWindowsDirectoryW, 비표준 위치 포함) 아래는
+    // 전부 거부한다. Prefetch .pf와 Installer {GUID} 캐시만 예외이며,
+    // 다른 드라이브의 Windows\Installer는 예외가 아니다.
+    let win_root = windows_root();
+    let win_root_canonical =
+        std::fs::canonicalize(&win_root).unwrap_or_else(|_| win_root.clone());
+    if path_is_within(canonical, &win_root_canonical) {
+        let relative: Vec<String> = canonical
+            .strip_prefix(&win_root_canonical)
+            .map(|rel| {
+                rel.components()
+                    .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let is_prefetch = relative.len() == 2
+            && relative[0] == "prefetch"
+            && relative[1].ends_with(".pf");
+        let is_msi_cache = relative.len() >= 2
+            && relative[0] == "installer"
+            && is_guid_segment(&relative[1]);
         if !is_prefetch && !is_msi_cache {
             return Err(validation_error(
                 "Windows 폴더 안의 항목은 삭제할 수 없어요.",
             ));
         }
         return Ok(());
+    }
+    // 루트 바로 아래 Windows 폴더 자체/하위도 거부한다 (다른 드라이브 포함).
+    if components.first().map(|c| c.as_str()) == Some("windows") {
+        return Err(validation_error(
+            "Windows 폴더 안의 항목은 삭제할 수 없어요.",
+        ));
+    }
+    // 비표준 위치의 다른 사용자 프로필(ProfileList 기준)도 전체 보호한다.
+    for profile in other_user_profiles() {
+        if path_is_within(canonical, &profile) {
+            return Err(validation_error(
+                "다른 사용자 프로필은 삭제할 수 없어요.",
+            ));
+        }
     }
     // WindowsApps(스토어 앱 저장소)는 전체 보호
     if components[0] == "windowsapps"
@@ -5554,8 +8326,8 @@ fn validate_canonical_fs_path(canonical: &Path) -> Result<(), String> {
 
     // 보호 폴더 자체이거나 그 상위 폴더이면 거부
     let mut protected: Vec<PathBuf> = Vec::new();
+    protected.push(windows_root());
     for var in [
-        "SystemRoot",
         "USERPROFILE",
         "PUBLIC",
         "ProgramFiles",
@@ -5658,8 +8430,10 @@ fn validate_fs_delete(raw: &str) -> Result<PathBuf, String> {
             "네트워크/장치 경로는 삭제할 수 없어요.",
         ));
     }
-    if !path.is_absolute() {
-        return Err(validation_error("절대 경로만 삭제할 수 있어요."));
+    if !is_absolute_windows_path(&path) {
+        return Err(validation_error(
+            "절대 경로만 삭제할 수 있어요. (상대/드라이브 상대 경로 거부)",
+        ));
     }
     match std::fs::symlink_metadata(&path) {
         Ok(meta) if meta.file_type().is_symlink() => {
@@ -5697,8 +8471,10 @@ fn validate_link_delete(raw: &Path) -> Result<PathBuf, String> {
             "네트워크/장치 경로는 삭제할 수 없어요.",
         ));
     }
-    if !raw.is_absolute() {
-        return Err(validation_error("절대 경로만 삭제할 수 있어요."));
+    if !is_absolute_windows_path(raw) {
+        return Err(validation_error(
+            "절대 경로만 삭제할 수 있어요. (상대/드라이브 상대 경로 거부)",
+        ));
     }
     let file_name = raw
         .file_name()
@@ -5806,7 +8582,7 @@ fn is_known_vendor_root(name: &str) -> bool {
 
 /// 삭제해도 되는 레지스트리 키인지 검증한다.
 fn validate_registry_delete(hive: &str, path: &str) -> Result<(), String> {
-    if hive != "HKLM" && hive != "HKCU" {
+    if !hive.eq_ignore_ascii_case("HKLM") && !hive.eq_ignore_ascii_case("HKCU") {
         return Err(validation_error("허용되지 않은 레지스트리 하이브예요."));
     }
     let segments = registry_segments_lower(path)?;
@@ -6013,6 +8789,11 @@ fn validate_microsoft_delete(rest: &[String]) -> Result<(), String> {
                 ));
             }
             "winevt" if rest.len() == 6 && rest[4] == "channels" => {
+                if is_system_winevt_channel(&rest[5]) {
+                    return Err(validation_error(
+                        "시스템 이벤트 채널은 삭제할 수 없어요.",
+                    ));
+                }
                 return Ok(());
             }
             _ => {}
@@ -6023,7 +8804,7 @@ fn validate_microsoft_delete(rest: &[String]) -> Result<(), String> {
 
 /// 레지스트리 "값" 삭제가 허용되는 키인지 전체 경로 허용 목록으로 검증한다.
 fn validate_registry_value_delete(hive: &str, key_path: &str) -> Result<(), String> {
-    if hive != "HKLM" && hive != "HKCU" {
+    if !hive.eq_ignore_ascii_case("HKLM") && !hive.eq_ignore_ascii_case("HKCU") {
         return Err(validation_error("허용되지 않은 레지스트리 하이브예요."));
     }
     let segments = registry_segments_lower(key_path)?;
@@ -6092,6 +8873,41 @@ fn validate_registry_value_delete(hive: &str, key_path: &str) -> Result<(), Stri
     ))
 }
 
+/// 환경 변수 키에서 값 전체를 지우면 안 되는 이름인지 검사한다.
+/// PATH 구간 제거(envpath)는 허용하지만 값 자체 삭제는 거부한다.
+fn is_protected_env_value_name(name: &str) -> bool {
+    matches!(
+        name.trim().to_lowercase().as_str(),
+        "path" | "comspec" | "pathext" | "systemroot" | "windir"
+            | "systemdrive" | "programfiles" | "programfiles(x86)"
+            | "programw6432" | "commonprogramfiles"
+            | "commonprogramfiles(x86)" | "programdata" | "allusersprofile"
+            | "userprofile" | "public" | "localappdata" | "appdata" | "temp"
+            | "tmp" | "os" | "processor_architecture" | "processor_identifier"
+            | "processor_level" | "processor_revision" | "number_of_processors"
+            | "driverdata" | "psmodulepath" | "homedrive" | "homepath"
+            | "username" | "userdomain" | "computername" | "logonserver"
+            | "sessionname" | "onedrive"
+    )
+}
+
+/// 키 경로가 환경 변수 키(Environment)인지 검사한다.
+fn is_environment_key(hive: &str, key_path: &str) -> bool {
+    let Ok(segments) = registry_segments_lower(key_path) else {
+        return false;
+    };
+    (hive == "HKCU" && segments == ["environment"])
+        || (hive == "HKLM"
+            && segments
+                == [
+                    "system",
+                    "currentcontrolset",
+                    "control",
+                    "session manager",
+                    "environment",
+                ])
+}
+
 /// 시작 프로그램(Run/RunOnce) 키인지 정확히 검사한다.
 fn is_startup_run_key(hive: &str, key_path: &str) -> bool {
     if hive != "HKLM" && hive != "HKCU" {
@@ -6139,48 +8955,143 @@ fn backup_file_name(index: usize, kind: &str, label: &str, extension: &str) -> S
     )
 }
 
-/// .reg 백업 파일이 실제로 유효한지 확인한다 (크기 > 0, 헤더 확인).
-fn verify_reg_backup_file(backup_file: &Path) -> bool {
+/// .reg 백업이 잘리지 않았는지 검증한다: BOM/인코딩, 헤더, 기대 키
+/// 섹션 존재, 마지막 줄 완결(개행 종료), 따옴표/대괄호 균형을 본다.
+fn verify_reg_backup_file_for_key(backup_file: &Path, expected_key: Option<&str>) -> bool {
     let Ok(bytes) = std::fs::read(backup_file) else {
         return false;
     };
-    if bytes.is_empty() {
+    if bytes.len() < 32 {
         return false;
     }
     let text = if bytes.starts_with(&[0xFF, 0xFE]) {
-        // UTF-16LE BOM
+        // UTF-16LE BOM. 홀수 바이트면 잘린 파일이다.
+        if (bytes.len() - 2) % 2 != 0 {
+            return false;
+        }
         let units: Vec<u16> = bytes[2..]
             .chunks_exact(2)
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
+        if units.contains(&0) {
+            return false;
+        }
         String::from_utf16_lossy(&units)
+    } else if bytes.starts_with(&[0xFE, 0xFF]) {
+        return false; // UTF-16BE는 reg export 형식이 아니다.
     } else {
-        String::from_utf8_lossy(&bytes).to_string()
+        match String::from_utf8(bytes.clone()) {
+            Ok(text) => text,
+            Err(_) => return false,
+        }
     };
-    let head = text.trim_start_matches('\u{feff}').trim_start();
-    head.starts_with("Windows Registry Editor Version") || head.starts_with("REGEDIT4")
+    if text.contains('\0') {
+        return false;
+    }
+    // 잘린 파일은 보통 개행으로 끝나지 않는다.
+    if !text.ends_with('\n') {
+        return false;
+    }
+    let mut lines = text.lines();
+    let header = lines.next().unwrap_or_default().trim_start_matches('\u{feff}').trim();
+    if header != "Windows Registry Editor Version 5.00" && header != "REGEDIT4" {
+        return false;
+    }
+    let mut sections: Vec<String> = Vec::new();
+    for line in lines {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') {
+            // 섹션 줄은 ]로 끝나야 한다(삭제 섹션 [-...] 포함).
+            if !line.ends_with(']') || line.len() < 3 {
+                return false;
+            }
+            sections.push(line[1..line.len() - 1].trim_start_matches('-').to_lowercase());
+            continue;
+        }
+        // 값 줄: "이름"=데이터, @=데이터, 연속 줄(끝 \) 허용.
+        // 이스케이프되지 않은 따옴표 수가 홀수면 잘린 줄로 본다.
+        let mut quotes = 0usize;
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => {
+                    let _ = chars.next();
+                }
+                '"' => quotes += 1,
+                _ => {}
+            }
+        }
+        if quotes % 2 != 0 && !line.ends_with('\\') {
+            return false;
+        }
+        if !line.contains('=') && !line.ends_with('\\') && !line.starts_with('"') {
+            // hex 연속 줄 등: 쉼표/16진수만 있는 줄은 허용한다.
+            let hex_continuation = line
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || matches!(c, ',' | '\\' | ' '));
+            if !hex_continuation {
+                return false;
+            }
+        }
+    }
+    if sections.is_empty() {
+        return false;
+    }
+    if let Some(expected) = expected_key {
+        let expected_lower = expected.to_lowercase();
+        // 기대 키 자체 섹션이 있어야 한다(하위 키만 있으면 백업이 아님).
+        if !sections.iter().any(|section| *section == expected_lower) {
+            return false;
+        }
+    }
+    true
 }
-
 #[cfg(windows)]
 fn export_registry_key(hive: &str, path: &str, backup_file: &Path) -> Result<(), String> {
-    let key_name = format!("{hive}\\{path}");
+    let full_key = format!(
+        "{}\\{}",
+        match hive {
+            "HKLM" => "HKEY_LOCAL_MACHINE",
+            "HKCU" => "HKEY_CURRENT_USER",
+            other => other,
+        },
+        path
+    );
     let backup_text = backup_file.to_string_lossy().to_string();
-    let run_export = |extra: Option<&str>| -> Result<bool, String> {
+    let run_export = |key_name: &str, extra: Option<&str>| -> Result<bool, String> {
         // 이전 시도의 불완전한 파일이 성공으로 오인되지 않게 지운다.
         let _ = std::fs::remove_file(backup_file);
-        let mut args: Vec<&str> = vec!["export", &key_name, &backup_text, "/y"];
+        let mut args: Vec<&str> = vec!["export", key_name, &backup_text, "/y"];
         if let Some(flag) = extra {
             args.push(flag);
         }
         let (ok, _stdout, _stderr) = run_system_command("reg.exe", &args, 60)?;
-        Ok(ok && verify_reg_backup_file(backup_file))
+        Ok(ok && verify_reg_backup_file_for_key(backup_file, Some(&full_key)))
     };
-    if run_export(None)? {
+    let key_name = format!("{hive}\\{path}");
+    if run_export(&key_name, None)? {
         return Ok(());
     }
-    // WOW6432Node 등 32비트 뷰 키는 /reg:32로 한 번 더 시도한다.
-    if run_export(Some("/reg:32"))? {
-        return Ok(());
+    // WOW6432Node가 이미 든 경로에 /reg:32를 붙이면
+    // SOFTWARE\WOW6432Node\WOW6432Node\...로 중첩돼 엉뚱한 키를 본다.
+    // 그 경우 WOW6432Node를 뺀 논리 경로 + /reg:32가 같은 키를 가리킨다.
+    // WOW가 없는 경로는 64비트 뷰가 삭제 대상이라 /reg:32로 다른 키를
+    // 백업하면 안 되므로 재시도하지 않는다.
+    let segments: Vec<&str> = path.split('\\').collect();
+    if segments.len() >= 3
+        && segments[0].eq_ignore_ascii_case("SOFTWARE")
+        && segments[1].eq_ignore_ascii_case("WOW6432Node")
+    {
+        let logical = format!(
+            "{hive}\\SOFTWARE\\{}",
+            segments[2..].join("\\")
+        );
+        if run_export(&logical, Some("/reg:32"))? {
+            return Ok(());
+        }
     }
     let _ = std::fs::remove_file(backup_file);
     Err("레지스트리 백업에 실패해서 삭제하지 않았어요.".into())
@@ -6195,10 +9106,49 @@ fn export_registry_key(_hive: &str, _path: &str, _backup_file: &Path) -> Result<
 /// 같은 키를 병렬로 고치면 백업/읽기-수정-쓰기가 경합하므로 한 번에 하나씩 한다.
 static REG_VALUE_DELETE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// 환경 변수 변경을 다른 프로세스에 알린다 (WM_SETTINGCHANGE, 짧은 타임아웃).
+#[cfg(windows)]
+fn broadcast_environment_change() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SendMessageTimeoutW(
+            hwnd: *mut std::ffi::c_void,
+            msg: u32,
+            w_param: usize,
+            l_param: isize,
+            flags: u32,
+            timeout: u32,
+            result: *mut usize,
+        ) -> isize;
+    }
+    const HWND_BROADCAST: usize = 0xFFFF;
+    const WM_SETTINGCHANGE: u32 = 0x001A;
+    const SMTO_ABORTIFHUNG: u32 = 0x0002;
+    let area: Vec<u16> = "Environment"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut result: usize = 0;
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST as *mut std::ffi::c_void,
+            WM_SETTINGCHANGE,
+            0,
+            area.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            500,
+            &mut result,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn broadcast_environment_change() {}
+
 #[cfg(windows)]
 fn reg_hive_key(hive_name: &str) -> winreg::RegKey {
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-    if hive_name == "HKLM" {
+    if hive_name.eq_ignore_ascii_case("HKLM") {
         winreg::RegKey::predef(HKEY_LOCAL_MACHINE)
     } else {
         winreg::RegKey::predef(HKEY_CURRENT_USER)
@@ -6269,6 +9219,38 @@ fn remove_link_itself(link_path: &Path) -> Result<(), String> {
     }
 }
 
+/// 읽기 전용 속성을 해제한다 (파일 또는 폴더 하위, 링크는 따라가지 않음).
+/// 삭제 직전에만 호출하며 실패는 무시한다(삭제 오류로 드러난다).
+#[allow(dead_code)]
+fn clear_readonly_recursive(path: &Path) {
+    let mut stack = vec![path.to_path_buf()];
+    let mut count: usize = 0;
+    while let Some(current) = stack.pop() {
+        count += 1;
+        if count > 100_000 {
+            return;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&current) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.permissions().readonly() {
+            let mut perms = meta.permissions();
+            perms.set_readonly(false);
+            let _ = std::fs::set_permissions(&current, perms);
+        }
+        if meta.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&current) {
+                for entry in entries.filter_map(|e| e.ok()) {
+                    stack.push(entry.path());
+                }
+            }
+        }
+    }
+}
+
 /// 폴더 안의 링크들을 먼저 제거해 remove_dir_all이 링크 대상을
 /// 따라가지 않게 한다. 읽기 오류는 전파한다.
 fn remove_inner_links(dir: &Path) -> Result<(), String> {
@@ -6335,7 +9317,9 @@ fn env_segment_matches(segment: &str, target_segment: &str) -> bool {
     let target_is_shared = shared_parent_paths()
         .iter()
         .any(|shared| normalize_path_for_compare(shared) == target_norm);
-    if target_is_shared || path_components_lower(&target_path).len() < 2 {
+    // D:\App처럼 드라이브 바로 아래 한 단계 설치 폴더도 허용한다.
+    // (공유 부모 자체는 위에서 걸러진다.)
+    if target_is_shared || path_components_lower(&target_path).is_empty() {
         return false;
     }
     path_is_within(&seg_path, &target_path)
@@ -6367,6 +9351,518 @@ fn xml_tag_values(xml: &str, tag: &str) -> Vec<String> {
     values
 }
 
+/// 삭제 항목의 근거에서 프로그램 질의를 복원한다 (재검증용).
+fn evidence_query(item: &DeleteItem) -> LeftoverQuery {
+    LeftoverQuery {
+        id: item.program_id.clone(),
+        name: item.program_name.clone().unwrap_or_default(),
+        publisher: item.publisher.clone().unwrap_or_default(),
+        install_location: item.install_location.clone().unwrap_or_default(),
+        uninstall_string: String::new(),
+        display_icon: String::new(),
+    }
+}
+
+/// 삭제 항목 근거의 설치 폴더 (매칭용, UNC 포함).
+fn evidence_install(item: &DeleteItem) -> Option<PathBuf> {
+    item.install_location
+        .as_deref()
+        .and_then(install_location_for_matching)
+}
+
+#[cfg(windows)]
+fn reg_string_value(hive_name: &str, key_path: &str, value_name: &str) -> Option<String> {
+    let key = open_reg_key_checked(hive_name, key_path).ok()??;
+    key.get_value::<String, _>(value_name).ok()
+}
+
+/// 대상 경로 목록이 근거와 모순되는지 검사한다.
+/// 설치 폴더 안 대상이 하나라도 있으면 통과, 읽을 수 있는 대상이
+/// 전부 설치 폴더 밖이거나 Windows 폴더 안이면 거부한다.
+fn check_targets_against_install(
+    targets: &[PathBuf],
+    install: Option<&Path>,
+    what: &str,
+) -> Result<(), String> {
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let in_install = install
+        .map(|dir| {
+            targets.iter().any(|target| {
+                path_is_within(target, dir)
+                    && !path_is_within(target, &windows_root())
+            })
+        })
+        .unwrap_or(false);
+    if in_install {
+        return Ok(());
+    }
+    if targets
+        .iter()
+        .all(|target| path_is_within(target, &windows_root()))
+    {
+        return Err(validation_error(&format!(
+            "Windows 폴더를 가리키는 {what}은(는) 삭제할 수 없어요."
+        )));
+    }
+    if install.is_some() {
+        return Err(validation_error(&format!(
+            "{what} 대상이 설치 폴더 밖이라 삭제하지 않았어요."
+        )));
+    }
+    Ok(())
+}
+
+/// 삭제 시점 소유권 재검증 (파일/폴더/바로가기/레지스트리/값/PATH).
+/// 검사 때 근거와 지금 상태가 모순되면 거부한다. 이미 없는 항목은
+/// 호출 쪽에서 성공 처리하므로 여기서도 통과시킨다.
+/// 서비스/작업/방화벽/드라이버는 각 삭제 분기에서 따로 재검증한다.
+#[cfg(windows)]
+fn revalidate_delete_item(item: &DeleteItem) -> Result<(), String> {
+    let install = evidence_install(item);
+    match item.kind.as_str() {
+        "folder" | "file" | "shortcut" => {
+            let raw_path = PathBuf::from(item.path.trim().trim_matches('"'));
+            if item.kind == "shortcut" {
+                if let Some(target) = shortcut_linkinfo_target(&raw_path) {
+                    if target_readable_outside_install(
+                        Some(&target),
+                        install.as_deref(),
+                    ) {
+                        return Err(validation_error(
+                            "바로가기 대상이 설치 폴더 밖이라 삭제하지 않았어요.",
+                        ));
+                    }
+                }
+            }
+            if item.kind == "folder"
+                && (item.program_id.is_some() || item.program_name.is_some())
+                && raw_path.is_dir()
+                && install_contains_other_program(
+                    &raw_path,
+                    Some(&evidence_query(item)),
+                )
+            {
+                return Err(validation_error(
+                    "다른 프로그램의 설치 폴더를 포함하고 있어 삭제하지 않았어요.",
+                ));
+            }
+            Ok(())
+        }
+        "registry" => {
+            let Some((hive_name, path)) = item.path.split_once('|') else {
+                return Ok(()); // 형식 검증은 호출 쪽 담당
+            };
+            // 이미 없는 키는 성공 처리 대상이라 통과.
+            match open_reg_key_checked(hive_name, path) {
+                Ok(Some(_)) => {}
+                Ok(None) => return Ok(()),
+                Err(e) => return Err(e),
+            }
+            let Ok(segments) = registry_segments_lower(path) else {
+                return Ok(());
+            };
+            // 성능 카운터: 라이브러리가 설치 폴더 밖이면 거부.
+            if segments.len() == 5
+                && segments[0] == "system"
+                && segments[4] == "performance"
+            {
+                if let Some(library) = reg_string_value(hive_name, path, "Library") {
+                    let targets: Vec<PathBuf> =
+                        data_target_path(&library).into_iter().collect();
+                    return check_targets_against_install(
+                        &targets,
+                        install.as_deref(),
+                        "성능 카운터",
+                    );
+                }
+                return Err(validation_error(
+                    "성능 카운터 경로를 확인할 수 없어 삭제하지 않았어요.",
+                ));
+            }
+            let Some(rest) = software_rest_segments(&segments) else {
+                return Ok(());
+            };
+            let rest: Vec<&str> = rest.iter().map(|s| s.as_str()).collect();
+            if rest.len() >= 2 && rest[0] == "classes" {
+                // 확장자 키 통째 삭제: 기본 ProgID 실행 파일이 설치
+                // 폴더일 때만 허용한다.
+                if rest.len() == 2 && rest[1].starts_with('.') {
+                    let Some(install) = &install else {
+                        return Err(validation_error(
+                            "확장자 연결 키는 설치 폴더 근거가 있을 때만 삭제할 수 있어요.",
+                        ));
+                    };
+                    let progid = reg_string_value(hive_name, path, "")
+                        .unwrap_or_default();
+                    if progid.trim().is_empty() {
+                        return Err(validation_error(
+                            "확장자 연결 대상을 확인할 수 없어 삭제하지 않았어요.",
+                        ));
+                    }
+                    let mut targets: Vec<PathBuf> = Vec::new();
+                    for prefix in [r"SOFTWARE\Classes", r"SOFTWARE\WOW6432Node\Classes"] {
+                        if let Some(command) = reg_string_value(
+                            hive_name,
+                            &format!(r"{prefix}\{}\shell\open\command", progid.trim()),
+                            "",
+                        ) {
+                            if let Some(target) = command_target_path(&command) {
+                                targets.push(target);
+                            }
+                        }
+                    }
+                    if targets.is_empty() {
+                        return Err(validation_error(
+                            "확장자 연결 실행 파일을 확인할 수 없어 삭제하지 않았어요.",
+                        ));
+                    }
+                    return check_targets_against_install(
+                        &targets,
+                        Some(install),
+                        "확장자 연결",
+                    );
+                }
+                // ProgID/프로토콜: 실행 명령 대상 재대조.
+                if rest.len() == 2 {
+                    let original_segments: Vec<&str> = path.split('\\').collect();
+                    let progid_name = original_segments
+                        .last()
+                        .copied()
+                        .unwrap_or_default();
+                    let mut targets: Vec<PathBuf> = Vec::new();
+                    for prefix in [r"SOFTWARE\Classes", r"SOFTWARE\WOW6432Node\Classes"] {
+                        if let Some(command) = reg_string_value(
+                            hive_name,
+                            &format!(r"{prefix}\{progid_name}\shell\open\command"),
+                            "",
+                        ) {
+                            if let Some(target) = command_target_path(&command) {
+                                targets.push(target);
+                            }
+                        }
+                    }
+                    return check_targets_against_install(
+                        &targets,
+                        install.as_deref(),
+                        "파일 연결 등록",
+                    );
+                }
+                // COM 등록 (CLSID/Interface/AppID/TypeLib)
+                if rest.len() >= 3
+                    && matches!(rest[1], "clsid" | "interface" | "appid" | "typelib")
+                {
+                    let original_segments: Vec<&str> = path.split('\\').collect();
+                    let guid = original_segments.get(2).copied().unwrap_or_default();
+                    // WOW6432Node 포함 원래 접두사를 복원한다.
+                    let classes_prefix = if segments.get(1).map(|s| s.as_str())
+                        == Some("wow6432node")
+                    {
+                        r"SOFTWARE\WOW6432Node\Classes"
+                    } else {
+                        r"SOFTWARE\Classes"
+                    };
+                    let mut targets: Vec<PathBuf> = Vec::new();
+                    let collect_clsid = |clsid: &str, targets: &mut Vec<PathBuf>| {
+                        for server in ["InprocServer32", "LocalServer32"] {
+                            if let Some(data) = reg_string_value(
+                                hive_name,
+                                &format!(r"{classes_prefix}\CLSID\{clsid}\{server}"),
+                                "",
+                            ) {
+                                if let Some(target) = command_target_path(&data) {
+                                    targets.push(target);
+                                }
+                            }
+                        }
+                    };
+                    match rest[1] {
+                        "clsid" => collect_clsid(guid, &mut targets),
+                        "interface" => {
+                            if let Some(proxy) = reg_string_value(
+                                hive_name,
+                                &format!(r"{classes_prefix}\Interface\{guid}\ProxyStubClsid32"),
+                                "",
+                            ) {
+                                collect_clsid(proxy.trim(), &mut targets);
+                            }
+                        }
+                        "appid" => {
+                            for value in
+                                ["DllSurrogate", "LocalService", "ServiceParameters"]
+                            {
+                                if let Some(data) =
+                                    reg_string_value(hive_name, path, value)
+                                {
+                                    if let Some(target) = data_target_path(&data) {
+                                        targets.push(target);
+                                    }
+                                }
+                            }
+                        }
+                        _ => {
+                            // TypeLib: 버전 하위 win32/win64와 HELPDIR
+                            if let Ok(Some(guid_key)) =
+                                open_reg_key_checked(hive_name, path)
+                            {
+                                for version in
+                                    guid_key.enum_keys().filter_map(|r| r.ok())
+                                {
+                                    for arch in ["win32", "win64"] {
+                                        if let Some(data) = reg_string_value(
+                                            hive_name,
+                                            &format!(r"{path}\{version}\0\{arch}"),
+                                            "",
+                                        ) {
+                                            if let Some(target) =
+                                                data_target_path(&data)
+                                            {
+                                                targets.push(target);
+                                            }
+                                        }
+                                    }
+                                    if let Some(helpdir) = reg_string_value(
+                                        hive_name,
+                                        &format!(r"{path}\{version}"),
+                                        "HELPDIR",
+                                    ) {
+                                        if let Some(target) =
+                                            data_target_path(&helpdir)
+                                        {
+                                            targets.push(target);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return check_targets_against_install(
+                        &targets,
+                        install.as_deref(),
+                        "COM 등록",
+                    );
+                }
+                // 우클릭 메뉴 핸들러: 기본값 CLSID 서버 재대조.
+                if rest.last().map(|s| *s) != Some("contextmenuhandlers")
+                    && rest
+                        .windows(2)
+                        .any(|w| w[0] == "shellex" && w[1] == "contextmenuhandlers")
+                {
+                    if let Some(clsid) = reg_string_value(hive_name, path, "") {
+                        let mut targets: Vec<PathBuf> = Vec::new();
+                        for prefix in
+                            [r"SOFTWARE\Classes", r"SOFTWARE\WOW6432Node\Classes"]
+                        {
+                            for server in ["InprocServer32", "LocalServer32"] {
+                                if let Some(data) = reg_string_value(
+                                    hive_name,
+                                    &format!(
+                                        r"{prefix}\CLSID\{}\{server}",
+                                        clsid.trim()
+                                    ),
+                                    "",
+                                ) {
+                                    if let Some(target) = command_target_path(&data) {
+                                        targets.push(target);
+                                    }
+                                }
+                            }
+                        }
+                        return check_targets_against_install(
+                            &targets,
+                            install.as_deref(),
+                            "우클릭 메뉴 확장",
+                        );
+                    }
+                }
+                return Ok(());
+            }
+            // App Paths
+            if rest.len() == 5
+                && rest[0..4]
+                    == ["microsoft", "windows", "currentversion", "app paths"]
+            {
+                if let Some(data) = reg_string_value(hive_name, path, "") {
+                    let targets: Vec<PathBuf> =
+                        data_target_path(&data).into_iter().collect();
+                    return check_targets_against_install(
+                        &targets,
+                        install.as_deref(),
+                        "App Paths 등록",
+                    );
+                }
+                return Ok(());
+            }
+            // 브라우저 네이티브 메시징 호스트 manifest
+            if rest.len() >= 2 && rest[rest.len() - 2] == "nativemessaginghosts" {
+                if let Some(data) = reg_string_value(hive_name, path, "") {
+                    let targets: Vec<PathBuf> =
+                        data_target_path(&data).into_iter().collect();
+                    return check_targets_against_install(
+                        &targets,
+                        install.as_deref(),
+                        "네이티브 호스트 등록",
+                    );
+                }
+                return Ok(());
+            }
+            // 이벤트 공급자/채널
+            if rest.len() == 6
+                && rest[0..4]
+                    == ["microsoft", "windows", "currentversion", "winevt"]
+            {
+                let publisher_path = if rest[4] == "publishers" {
+                    Some(path.to_string())
+                } else if rest[4] == "channels" {
+                    if is_system_winevt_channel(rest[5]) {
+                        return Err(validation_error(
+                            "시스템 이벤트 채널은 삭제할 수 없어요.",
+                        ));
+                    }
+                    reg_string_value(hive_name, path, "OwningPublisher").map(|owner| {
+                        format!(
+                            r"SOFTWARE\Microsoft\Windows\CurrentVersion\WINEVT\Publishers\{}",
+                            owner.trim()
+                        )
+                    })
+                } else {
+                    None
+                };
+                if let Some(publisher_path) = publisher_path {
+                    let mut targets: Vec<PathBuf> = Vec::new();
+                    for value in
+                        ["ResourceFileName", "MessageFileName", "ParameterFileName"]
+                    {
+                        if let Some(data) =
+                            reg_string_value(hive_name, &publisher_path, value)
+                        {
+                            if let Some(target) = data_target_path(&data) {
+                                targets.push(target);
+                            }
+                        }
+                    }
+                    return check_targets_against_install(
+                        &targets,
+                        install.as_deref(),
+                        "이벤트 공급자",
+                    );
+                }
+            }
+            Ok(())
+        }
+        "startup" | "regvalue" => {
+            let Some((hive_name, key_path, value_name)) =
+                split_reg_value_item(&item.path)
+            else {
+                return Ok(());
+            };
+            // 환경 변수 값 전체 삭제 금지 (PATH 구간 제거는 envpath 담당).
+            if is_environment_key(hive_name, key_path)
+                && is_protected_env_value_name(&value_name)
+            {
+                return Err(validation_error(
+                    "시스템 환경 변수 값은 삭제할 수 없어요.",
+                ));
+            }
+            let Some(data) = reg_string_value(hive_name, key_path, &value_name)
+            else {
+                return Ok(()); // 이미 없으면 성공 처리
+            };
+            let Ok(segments) = registry_segments_lower(key_path) else {
+                return Ok(());
+            };
+            let rest = software_rest_segments(&segments)
+                .map(|r| r.iter().map(|s| s.as_str()).collect::<Vec<_>>())
+                .unwrap_or_default();
+            // SharedDLLs/MuiCache: 값 이름 자체가 경로다.
+            if rest.last().map(|s| *s) == Some("shareddlls")
+                || rest.last().map(|s| *s) == Some("muicache")
+            {
+                let targets: Vec<PathBuf> =
+                    data_target_path(&value_name).into_iter().collect();
+                return check_targets_against_install(
+                    &targets,
+                    install.as_deref(),
+                    "레지스트리 값",
+                );
+            }
+            // Shell Extensions Approved: 값 이름 CLSID 서버 재대조.
+            if rest.len() >= 2
+                && rest[rest.len() - 2] == "shell extensions"
+                && rest[rest.len() - 1] == "approved"
+                && value_name.trim().starts_with('{')
+            {
+                let mut targets: Vec<PathBuf> = Vec::new();
+                for prefix in [r"SOFTWARE\Classes", r"SOFTWARE\WOW6432Node\Classes"] {
+                    for server in ["InprocServer32", "LocalServer32"] {
+                        if let Some(server_data) = reg_string_value(
+                            hive_name,
+                            &format!(
+                                r"{prefix}\CLSID\{}\{server}",
+                                value_name.trim()
+                            ),
+                            "",
+                        ) {
+                            if let Some(target) = command_target_path(&server_data) {
+                                targets.push(target);
+                            }
+                        }
+                    }
+                }
+                return check_targets_against_install(
+                    &targets,
+                    install.as_deref(),
+                    "탐색기 확장 승인 항목",
+                );
+            }
+            // OpenWithProgids: 값 이름 ProgID 실행 명령 재대조.
+            if rest.len() == 3 && rest[0] == "classes" && rest[2] == "openwithprogids" {
+                let mut targets: Vec<PathBuf> = Vec::new();
+                for prefix in [r"SOFTWARE\Classes", r"SOFTWARE\WOW6432Node\Classes"] {
+                    if let Some(command) = reg_string_value(
+                        hive_name,
+                        &format!(r"{prefix}\{value_name}\shell\open\command"),
+                        "",
+                    ) {
+                        if let Some(target) = command_target_path(&command) {
+                            targets.push(target);
+                        }
+                    }
+                }
+                return check_targets_against_install(
+                    &targets,
+                    install.as_deref(),
+                    "확장자 연결 항목",
+                );
+            }
+            // 시작 프로그램/App Paths 등: 데이터 명령 대상 재대조.
+            let targets: Vec<PathBuf> =
+                command_target_path(&data).into_iter().collect();
+            check_targets_against_install(&targets, install.as_deref(), "레지스트리 값")
+        }
+        "envpath" => {
+            // 구간이 설치 폴더 밖이면 거부 (근거가 있을 때).
+            if let Some(install) = &install {
+                if let Some((_, rest)) = item.path.split_once('|') {
+                    if let Some((_, encoded_segment)) = rest.rsplit_once("::") {
+                        let segment = percent_decode_reg_name(encoded_segment);
+                        if let Some(target) = data_target_path(&segment) {
+                            if !path_is_within(&target, install) {
+                                return Err(validation_error(
+                                    "PATH 구간이 설치 폴더 밖이라 삭제하지 않았어요.",
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// 항목 하나를 삭제한다. 성공하면 표시용 경로를 반환한다.
 /// 이미 없는 항목은 종류와 관계없이 성공으로 통일한다.
 #[cfg(windows)]
@@ -6379,7 +9875,12 @@ fn delete_one_item(
     let fail = |error: String| DeleteFailure {
         path: item.path.clone(),
         error,
+        kind: item.kind.clone(),
     };
+    // 삭제 시점 소유권 재검증: 근거와 모순되면 거부한다.
+    if let Err(e) = revalidate_delete_item(item) {
+        return Err(fail(e));
+    }
 
     match item.kind.as_str() {
         "folder" | "file" | "shortcut" => {
@@ -6453,17 +9954,25 @@ fn delete_one_item(
                 trash::delete(&path).map_err(|e| format!("휴지통으로 보내기 실패: {e}"))
             } else if path.is_dir() {
                 remove_inner_links(&path).and_then(|()| {
+                    clear_readonly_recursive(&path);
                     std::fs::remove_dir_all(&path)
                         .map_err(|e| format!("폴더 삭제 실패: {e}"))
                 })
             } else {
+                clear_readonly_recursive(&path);
                 std::fs::remove_file(&path).map_err(|e| format!("파일 삭제 실패: {e}"))
             };
             match result {
                 Ok(()) => Ok(item.path.clone()),
                 // 삭제 도중 상위 폴더와 함께 사라졌으면 완료로 본다.
                 Err(_) if is_missing(&path) => Ok(item.path.clone()),
-                Err(e) => Err(fail(e)),
+                Err(e) => Err(fail(if use_trash {
+                    format!(
+                        "{e} (휴지통 모드에서는 잠긴 파일을 재부팅 예약으로 처리하지 않아요.                          파일을 사용하는 프로그램을 종료하거나 즉시 삭제 모드를 사용해주세요)"
+                    )
+                } else {
+                    e
+                })),
             }
         }
         "registry" => {
@@ -6539,9 +10048,7 @@ fn delete_one_item(
             } else {
                 validate_registry_value_delete(hive_name, key_path).map_err(fail)?;
             }
-            let _guard = REG_VALUE_DELETE_LOCK
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // 백업(reg.exe)은 잠금 밖에서 해 잠금 시간을 줄인다.
             let key = match open_reg_key_checked(hive_name, key_path) {
                 Ok(Some(key)) => key,
                 Ok(None) => return Ok(item.path.clone()),
@@ -6566,6 +10073,9 @@ fn delete_one_item(
                 ));
                 export_registry_key(hive_name, key_path, &backup_file).map_err(fail)?;
             }
+            let _guard = REG_VALUE_DELETE_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let key = match reg_hive_key(hive_name)
                 .open_subkey_with_flags(key_path, winreg::enums::KEY_SET_VALUE)
             {
@@ -6602,51 +10112,21 @@ fn delete_one_item(
             if !allowed || value_name != "Path" || segment.trim().is_empty() {
                 return Err(fail(validation_error("허용되지 않은 PATH 경로예요.")));
             }
-            // 같은 PATH 키를 병렬로 고치지 않게 직렬화한다.
-            let _guard = REG_VALUE_DELETE_LOCK
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let key = match open_reg_key_checked(hive_name, key_path) {
-                Ok(Some(key)) => key,
+            // 이미 없으면 백업 없이 성공으로 본다.
+            match open_reg_key_checked(hive_name, key_path) {
+                Ok(Some(key)) => match key.get_raw_value("Path") {
+                    Ok(_) => {}
+                    Err(e) if reg_error_is_not_found(&e) => {
+                        return Ok(item.path.clone());
+                    }
+                    Err(e) => {
+                        return Err(fail(format!("PATH 값 읽기 실패: {e}")));
+                    }
+                },
                 Ok(None) => return Ok(item.path.clone()),
                 Err(e) => return Err(fail(e)),
-            };
-            // 읽기 실패를 빈 값으로 오인해 PATH를 지우지 않는다.
-            let raw_value = match key.get_raw_value("Path") {
-                Ok(value) => value,
-                Err(e) if reg_error_is_not_found(&e) => {
-                    return Ok(item.path.clone());
-                }
-                Err(e) => {
-                    return Err(fail(format!("PATH 값 읽기 실패: {e}")));
-                }
-            };
-            if !matches!(
-                raw_value.vtype,
-                winreg::enums::RegType::REG_EXPAND_SZ | winreg::enums::RegType::REG_SZ
-            ) {
-                return Err(fail(validation_error(
-                    "PATH 값 형식이 예상과 달라 수정하지 않았어요.",
-                )));
             }
-            let current = reg_string_from_bytes(&raw_value.bytes);
-            let mut matched = false;
-            let kept: Vec<&str> = current
-                .split(';')
-                .filter(|seg| {
-                    if env_segment_matches(seg, &segment) {
-                        matched = true;
-                        false
-                    } else {
-                        true
-                    }
-                })
-                .collect();
-            if !matched {
-                return Ok(item.path.clone()); // 이미 제거됨
-            }
-            let new_value = kept.join(";");
-            drop(key);
+            // 백업은 잠금 밖에서 먼저 한다 (잠금 시간 축소).
             if let Some(backup_dir) = backup_dir {
                 let backup_file = backup_dir.join(backup_file_name(
                     index,
@@ -6656,22 +10136,85 @@ fn delete_one_item(
                 ));
                 export_registry_key(hive_name, key_path, &backup_file).map_err(fail)?;
             }
-            // 원래 값 타입(REG_EXPAND_SZ/REG_SZ)을 유지해 쓴다.
-            let write_key = reg_hive_key(hive_name)
-                .open_subkey_with_flags(key_path, winreg::enums::KEY_SET_VALUE)
-                .map_err(|e| fail(format!("환경 변수 키 열기 실패: {e}")))?;
-            let new_raw = winreg::RegValue {
-                bytes: reg_string_to_bytes(&new_value),
-                vtype: raw_value.vtype,
+            // 같은 PATH 키를 병렬로 고치지 않게 직렬화한다. 읽기는 잠금
+            // 안에서 최신 값으로 해 외부에서 추가된 구간이 사라지지 않게 한다.
+            let result = {
+                let _guard = REG_VALUE_DELETE_LOCK
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let key = match open_reg_key_checked(hive_name, key_path) {
+                    Ok(Some(key)) => key,
+                    Ok(None) => return Ok(item.path.clone()),
+                    Err(e) => return Err(fail(e)),
+                };
+                // 읽기 실패를 빈 값으로 오인해 PATH를 지우지 않는다.
+                let raw_value = match key.get_raw_value("Path") {
+                    Ok(value) => value,
+                    Err(e) if reg_error_is_not_found(&e) => {
+                        return Ok(item.path.clone());
+                    }
+                    Err(e) => {
+                        return Err(fail(format!("PATH 값 읽기 실패: {e}")));
+                    }
+                };
+                if !matches!(
+                    raw_value.vtype,
+                    winreg::enums::RegType::REG_EXPAND_SZ
+                        | winreg::enums::RegType::REG_SZ
+                ) {
+                    return Err(fail(validation_error(
+                        "PATH 값 형식이 예상과 달라 수정하지 않았어요.",
+                    )));
+                }
+                let current = reg_string_from_bytes(&raw_value.bytes);
+                let mut matched = false;
+                let kept: Vec<&str> = current
+                    .split(';')
+                    .filter(|seg| {
+                        if env_segment_matches(seg, &segment) {
+                            matched = true;
+                            false
+                        } else {
+                            true
+                        }
+                    })
+                    .collect();
+                if !matched {
+                    return Ok(item.path.clone()); // 이미 제거됨
+                }
+                drop(key);
+                let write_key = reg_hive_key(hive_name)
+                    .open_subkey_with_flags(
+                        key_path,
+                        winreg::enums::KEY_SET_VALUE,
+                    )
+                    .map_err(|e| fail(format!("환경 변수 키 열기 실패: {e}")))?;
+                // 남은 구간이 없으면 빈 Path 값을 남기지 않고 값 자체를 지운다.
+                if kept.iter().all(|seg| seg.trim().is_empty()) {
+                    write_key.delete_value("Path").map_err(|e| {
+                        fail(format!(
+                            "PATH 수정 실패(관리자 권한이 필요할 수 있어요): {e}"
+                        ))
+                    })?;
+                } else {
+                    // 원래 값 타입(REG_EXPAND_SZ/REG_SZ)을 유지해 쓴다.
+                    // 외부 구간은 원본 문자열 그대로 보존한다.
+                    let new_raw = winreg::RegValue {
+                        bytes: reg_string_to_bytes(&kept.join(";")),
+                        vtype: raw_value.vtype,
+                    };
+                    write_key.set_raw_value("Path", &new_raw).map_err(|e| {
+                        fail(format!(
+                            "PATH 수정 실패(관리자 권한이 필요할 수 있어요): {e}"
+                        ))
+                    })?;
+                }
+                Ok(item.path.clone())
             };
-            write_key
-                .set_raw_value("Path", &new_raw)
-                .map_err(|e| {
-                    fail(format!(
-                        "PATH 수정 실패(관리자 권한이 필요할 수 있어요): {e}"
-                    ))
-                })?;
-            Ok(item.path.clone())
+            if result.is_ok() {
+                broadcast_environment_change();
+            }
+            result
         }
         "service" => {
             let name = validate_delete_external_name(&item.path, false).map_err(fail)?;
@@ -6693,19 +10236,62 @@ fn delete_one_item(
             let service_dll: String = service_key
                 .open_subkey("Parameters")
                 .and_then(|key| key.get_value::<String, _>("ServiceDll"))
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| service_key.get_value::<String, _>("ServiceDll").ok())
+                .unwrap_or_default();
+            let display_name: String = service_key
+                .get_value::<String, _>("DisplayName")
                 .unwrap_or_default();
             drop(service_key);
-            for raw in [&image_raw, &service_dll] {
-                let cleaned = raw.trim().trim_start_matches(r"\??\");
-                if cleaned.is_empty() {
-                    continue;
+            // 삭제 시점 재검증: svchost는 ServiceDll, 그 외는 ImagePath가
+            // 기준이다. 대상을 확인할 수 없으면 fail-closed로 거부한다.
+            let Some(target) = service_target_path(&image_raw, &service_dll) else {
+                return Err(fail(validation_error(
+                    "서비스 실행 대상을 확인할 수 없어 삭제하지 않았어요.",
+                )));
+            };
+            if path_is_within(&target, &windows_root()) {
+                return Err(fail(validation_error(
+                    "Windows 폴더를 가리키는 서비스는 삭제할 수 없어요.",
+                )));
+            }
+            match evidence_install(item) {
+                Some(install) => {
+                    if !path_is_within(&target, &install) {
+                        return Err(fail(validation_error(
+                            "서비스 대상이 설치 폴더 밖이라 삭제하지 않았어요.",
+                        )));
+                    }
                 }
-                let (exe, _args) = parse_command(cleaned);
-                let exe_path = PathBuf::from(expand_env(exe.trim().trim_matches('"')));
-                if path_is_within(&exe_path, &windows_root()) {
-                    return Err(fail(validation_error(
-                        "Windows 폴더를 가리키는 서비스는 삭제할 수 없어요.",
-                    )));
+                None => {
+                    // 설치 폴더 근거가 없으면 이름 근거라도 맞아야 한다.
+                    let program_name =
+                        item.program_name.as_deref().unwrap_or_default();
+                    let name_norm = normalize(program_name);
+                    let display_for_match =
+                        if display_name.trim().starts_with('@') {
+                            ""
+                        } else {
+                            display_name.trim()
+                        };
+                    let name_ok = !name_norm.is_empty()
+                        && !is_generic_name(program_name)
+                        && (name_boundary_match(&name, &name_norm)
+                            || name_boundary_match(display_for_match, &name_norm)
+                            || consecutive_significant_token_match(
+                                &name,
+                                program_name,
+                            )
+                            || consecutive_significant_token_match(
+                                display_for_match,
+                                program_name,
+                            ));
+                    if !name_ok {
+                        return Err(fail(validation_error(
+                            "서비스 소유 근거를 확인할 수 없어 삭제하지 않았어요.",
+                        )));
+                    }
                 }
             }
             if let Some(backup_dir) = backup_dir {
@@ -6771,23 +10357,56 @@ fn delete_one_item(
             }
             let commands = xml_tag_values(&xml, "Command");
             let arguments = xml_tag_values(&xml, "Arguments");
-            if !commands.is_empty() {
-                let all_system_commands = commands.iter().all(|command| {
-                    let expanded = expand_env(command.trim().trim_matches('"'));
-                    path_is_within(Path::new(&expanded), &windows_root())
-                });
-                let args_reference_outside = arguments.iter().any(|arg| {
-                    let expanded = expand_env(arg);
-                    expanded.contains(":\\")
-                        && !path_is_within(
-                            Path::new(expanded.trim().trim_matches('"')),
-                            &windows_root(),
-                        )
-                });
-                if all_system_commands && !args_reference_outside {
-                    return Err(fail(validation_error(
-                        "Windows 폴더만 실행하는 작업은 삭제할 수 없어요.",
-                    )));
+            // 삭제 시점 재검증: 모든 실행 대상을 확인할 수 있어야 하고
+            // (fail-closed), 설치 폴더 근거가 있으면 전부 그 안이어야 한다.
+            if commands.is_empty() {
+                return Err(fail(validation_error(
+                    "예약 작업 실행 대상을 확인할 수 없어 삭제하지 않았어요.",
+                )));
+            }
+            let mut targets: Vec<PathBuf> = Vec::new();
+            for (index, command) in commands.iter().enumerate() {
+                let combined = match arguments.get(index) {
+                    Some(args) if !args.trim().is_empty() => {
+                        format!("{} {}", command.trim(), args.trim())
+                    }
+                    _ => command.trim().to_string(),
+                };
+                match command_target_path(&combined) {
+                    Some(target) => targets.push(target),
+                    None => {
+                        return Err(fail(validation_error(
+                            "예약 작업 실행 대상을 확인할 수 없어 삭제하지 않았어요.",
+                        )));
+                    }
+                }
+            }
+            match evidence_install(item) {
+                Some(install) => {
+                    if !targets.iter().all(|target| {
+                        path_is_within(target, &install)
+                            && !path_is_within(target, &windows_root())
+                    }) {
+                        return Err(fail(validation_error(
+                            "예약 작업 대상이 설치 폴더 밖이라 삭제하지 않았어요.",
+                        )));
+                    }
+                }
+                None => {
+                    let program_name =
+                        item.program_name.as_deref().unwrap_or_default();
+                    let name_norm = normalize(program_name);
+                    let name_ok = !name_norm.is_empty()
+                        && !is_generic_name(program_name)
+                        && name_boundary_match(&normalized_name, &name_norm);
+                    let all_outside_windows = targets
+                        .iter()
+                        .all(|target| !path_is_within(target, &windows_root()));
+                    if !name_ok || !all_outside_windows {
+                        return Err(fail(validation_error(
+                            "예약 작업 소유 근거를 확인할 수 없어 삭제하지 않았어요.",
+                        )));
+                    }
                 }
             }
             if let Some(backup_dir) = backup_dir {
@@ -6801,7 +10420,11 @@ fn delete_one_item(
                 atomic_write(&backup_file, xml.as_bytes())
                     .map_err(|e| fail(format!("예약 작업 백업 실패: {e}")))?;
                 let backed_up = std::fs::read_to_string(&backup_file)
-                    .map(|text| text.contains("<Task"))
+                    .map(|text| {
+                        text.contains("<Task")
+                            && text.contains("</Task>")
+                            && text.len() == xml.len()
+                    })
                     .unwrap_or(false);
                 if !backed_up {
                     return Err(fail(
@@ -6865,22 +10488,30 @@ fn delete_one_item(
                     programs.push(value.trim().to_string());
                 }
             }
-            if programs.is_empty()
-                || programs.iter().all(|program| {
-                    let lower = program.to_lowercase();
-                    lower == "any" || lower == "모두" || lower.is_empty()
-                })
-            {
+            if programs.is_empty() {
                 return Err(fail(validation_error(
                     "특정 프로그램을 가리키지 않는 방화벽 규칙은 삭제할 수 없어요.",
                 )));
             }
-            if programs.iter().all(|program| {
-                let expanded = expand_env(program.trim().trim_matches('"'));
-                path_is_within(Path::new(&expanded), &windows_root())
-            }) {
+            // 이름으로 지우면 동명 규칙이 전부 지워지므로, 전부 설치
+            // 폴더 프로그램을 가리킬 때만 허용한다. 근거가 없으면 거부.
+            let Some(install) = evidence_install(item) else {
                 return Err(fail(validation_error(
-                    "Windows 프로그램을 가리키는 방화벽 규칙은 삭제할 수 없어요.",
+                    "방화벽 규칙은 설치 폴더 근거가 있을 때만 삭제할 수 있어요.",
+                )));
+            };
+            let all_in_install = programs.iter().all(|program| {
+                match data_target_path(program) {
+                    Some(target) => {
+                        path_is_within(&target, &install)
+                            && !path_is_within(&target, &windows_root())
+                    }
+                    None => false,
+                }
+            });
+            if !all_in_install {
+                return Err(fail(validation_error(
+                    "같은 이름의 방화벽 규칙 중 설치 폴더 밖을 가리키는 규칙이 있어 삭제하지 않았어요.",
                 )));
             }
             if let Some(backup_dir) = backup_dir {
@@ -6893,8 +10524,8 @@ fn delete_one_item(
                 // 규칙 조회 결과를 백업한다. 실패하면 삭제하지 않는다.
                 atomic_write(&backup_file, rule_text.as_bytes())
                     .map_err(|e| fail(format!("방화벽 규칙 백업 실패: {e}")))?;
-                let backed_up = std::fs::metadata(&backup_file)
-                    .map(|meta| meta.len() > 0)
+                let backed_up = std::fs::read_to_string(&backup_file)
+                    .map(|text| text.len() == rule_text.len() && text.contains(&name))
                     .unwrap_or(false);
                 if !backed_up {
                     return Err(fail(
@@ -6936,17 +10567,18 @@ fn delete_one_item(
                     command_error_summary(&enum_text, &enum_stderr, 200)
                 )));
             }
-            let mut provider: Option<String> = None;
+            let mut found: Option<(String, String)> = None;
             let mut fields: Vec<String> = Vec::new();
-            let mut check_block = |fields: &[String], provider: &mut Option<String>| {
-                if fields.len() >= 3 && fields[0].eq_ignore_ascii_case(&name) {
-                    *provider = Some(fields[2].clone());
-                }
-            };
+            let check_block =
+                |fields: &[String], found: &mut Option<(String, String)>| {
+                    if fields.len() >= 3 && fields[0].eq_ignore_ascii_case(&name) {
+                        *found = Some((fields[1].clone(), fields[2].clone()));
+                    }
+                };
             for line in enum_text.lines() {
                 let line = line.trim();
                 if line.is_empty() {
-                    check_block(&fields, &mut provider);
+                    check_block(&fields, &mut found);
                     fields.clear();
                     continue;
                 }
@@ -6954,8 +10586,8 @@ fn delete_one_item(
                     fields.push(value.trim().to_string());
                 }
             }
-            check_block(&fields, &mut provider);
-            let Some(provider) = provider else {
+            check_block(&fields, &mut found);
+            let Some((original_name, provider)) = found else {
                 return Ok(item.path.clone()); // 이미 없음
             };
             if normalize(&provider) == "microsoft"
@@ -6963,6 +10595,24 @@ fn delete_one_item(
             {
                 return Err(fail(validation_error(
                     "Microsoft 공급 드라이버는 삭제할 수 없어요.",
+                )));
+            }
+            // 삭제 시점 게시자+이름 재대조. 근거가 없으면 거부한다.
+            let publisher = item.publisher.as_deref().unwrap_or_default();
+            let program_name = item.program_name.as_deref().unwrap_or_default();
+            if publisher.trim().is_empty() || program_name.trim().is_empty() {
+                return Err(fail(validation_error(
+                    "드라이버는 게시자/프로그램 이름 근거가 있을 때만 삭제할 수 있어요.",
+                )));
+            }
+            if !driver_matches_program(
+                &provider,
+                &original_name,
+                publisher,
+                program_name,
+            ) {
+                return Err(fail(validation_error(
+                    "드라이버 공급자/이름이 프로그램과 맞지 않아 삭제하지 않았어요.",
                 )));
             }
             // 백업 설정이 켜져 있으면 드라이버를 내보낸 뒤에만 삭제한다.
@@ -6981,17 +10631,40 @@ fn delete_one_item(
                     120,
                 )
                 .map_err(fail)?;
-                let has_inf = std::fs::read_dir(&export_dir)
-                    .map(|entries| {
-                        entries.filter_map(|e| e.ok()).any(|entry| {
-                            entry
-                                .path()
+                // pnputil은 하위 폴더에 내보낼 수 있어 재귀로 .inf를 찾는다.
+                // 링크 폴더는 따라가지 않는다.
+                let has_inf = {
+                    let mut found = false;
+                    let mut stack: Vec<(PathBuf, usize)> = vec![(export_dir.clone(), 0)];
+                    while let Some((dir, depth)) = stack.pop() {
+                        let Ok(entries) = std::fs::read_dir(&dir) else {
+                            continue;
+                        };
+                        for entry in entries.filter_map(|e| e.ok()) {
+                            let entry_path = entry.path();
+                            let is_link = entry
+                                .file_type()
+                                .map(|t| t.is_symlink())
+                                .unwrap_or(false);
+                            if entry_path.is_dir() && !is_link && depth < 4 {
+                                stack.push((entry_path, depth + 1));
+                            } else if entry_path
                                 .extension()
-                                .map(|ext| ext.to_string_lossy().eq_ignore_ascii_case("inf"))
+                                .map(|ext| {
+                                    ext.to_string_lossy().eq_ignore_ascii_case("inf")
+                                })
                                 .unwrap_or(false)
-                        })
-                    })
-                    .unwrap_or(false);
+                                && entry
+                                    .metadata()
+                                    .map(|m| m.is_file() && m.len() > 0)
+                                    .unwrap_or(false)
+                            {
+                                found = true;
+                            }
+                        }
+                    }
+                    found
+                };
                 if !ok || !has_inf {
                     return Err(fail(format!(
                         "드라이버 백업에 실패해서 삭제하지 않았어요: {}",
@@ -7029,6 +10702,7 @@ fn delete_one_item(
     Err(DeleteFailure {
         path: item.path.clone(),
         error: "잔여 항목 삭제는 Windows에서만 가능해요.".into(),
+        kind: item.kind.clone(),
     })
 }
 
@@ -7057,6 +10731,7 @@ fn delete_items_parallel(
                         Err(DeleteFailure {
                             path: item.path.clone(),
                             error: "삭제 작업이 중단됐어요.".into(),
+                            kind: item.kind.clone(),
                         })
                     })
                 })
@@ -7077,6 +10752,31 @@ fn delete_items_parallel(
 struct KillTargets {
     folders: Vec<PathBuf>,
     exact_files: Vec<PathBuf>,
+    /// 상한을 넘어 종료 대상에서 빠진 개수 (조용히 자르지 않고 고지).
+    overflow_folders: usize,
+    overflow_exact_files: usize,
+}
+
+/// 종료 대상 경로를 정규화한다: 환경변수 확장, 정션/8.3 짧은 이름 해소
+/// (canonicalize), verbatim 접두사 제거. 네트워크로 풀리면 None.
+fn canonicalize_for_kill(path: &Path) -> Option<PathBuf> {
+    let expanded = expand_env(&path.to_string_lossy());
+    let expanded = PathBuf::from(expanded.trim().trim_matches('"'));
+    if is_unc_path(&expanded) || is_device_path(&expanded) {
+        return None;
+    }
+    let resolved = std::fs::canonicalize(&expanded).unwrap_or(expanded);
+    let text = resolved.to_string_lossy().to_string();
+    let stripped = text
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .or_else(|| text.strip_prefix(r"\\?\").map(|rest| rest.to_string()))
+        .unwrap_or(text);
+    let resolved = PathBuf::from(stripped);
+    if is_unc_path(&resolved) || is_device_path(&resolved) {
+        return None;
+    }
+    Some(resolved)
 }
 
 /// 공유 폴더라 그 아래 프로세스를 일괄 종료하면 안 되는 폴더인지 검사한다.
@@ -7128,23 +10828,63 @@ fn is_shared_kill_folder(folder: &Path) -> bool {
 }
 
 /// 삭제 항목에서 프로세스 종료 대상을 뽑는다.
-/// 폴더 항목은 그 폴더 아래, 파일 항목은 그 실행 파일 자체만 대상이다.
-/// 파일이 들어 있는 부모 폴더 전체를 대상으로 넓히지 않는다.
+/// 근거가 확실한 폴더만 대상으로 삼는다: 신뢰도 high/medium이고
+/// 설치 폴더와 겹치거나 폴더 이름이 프로그램과 일치하며, 다른
+/// 프로그램 설치 위치를 포함하지 않는 폴더만 허용한다.
+/// 파일 항목은 그 실행 파일 자체만 대상이고 부모 폴더로 넓히지 않는다.
 fn kill_targets_for_items(items: &[DeleteItem]) -> KillTargets {
     let mut targets = KillTargets::default();
     for item in items {
-        let path = PathBuf::from(item.path.trim().trim_matches('"'));
-        if is_unc_path(&path) || is_device_path(&path) || !path.is_absolute() {
+        let confidence = item.confidence.as_deref().unwrap_or_default();
+        if !matches!(confidence, "high" | "medium") {
             continue;
         }
+        let raw_path = PathBuf::from(item.path.trim().trim_matches('"'));
+        if is_unc_path(&raw_path)
+            || is_device_path(&raw_path)
+            || !is_absolute_windows_path(&raw_path)
+        {
+            continue;
+        }
+        // 정션/8.3 표기를 실제 경로로 풀어 프로세스 경로와 맞춘다.
+        let Some(path) = canonicalize_for_kill(&raw_path) else {
+            continue;
+        };
+        let install = evidence_install(item)
+            .and_then(|dir| canonicalize_for_kill(&dir).or(Some(dir)));
+        let program_name = item.program_name.as_deref().unwrap_or_default();
+        let name_norm = normalize(program_name);
+        let folder_name_matches = path
+            .file_name()
+            .map(|n| {
+                let folder = n.to_string_lossy().to_string();
+                !name_norm.is_empty()
+                    && (normalize(&folder) == name_norm
+                        || name_boundary_match(&folder, &name_norm))
+            })
+            .unwrap_or(false);
+        let overlaps_install = install
+            .as_ref()
+            .map(|dir| {
+                path_is_within(&path, dir) || path_is_within(dir, &path)
+            })
+            .unwrap_or(false);
         match item.kind.as_str() {
             "folder" => {
+                if !overlaps_install && !folder_name_matches {
+                    continue;
+                }
+                if install_contains_other_program(
+                    &path,
+                    Some(&evidence_query(item)),
+                ) {
+                    continue;
+                }
                 if !is_shared_kill_folder(&path)
                     && !targets
                         .folders
                         .iter()
-                        .any(|f| normalize_path_for_compare(f)
-                            == normalize_path_for_compare(&path))
+                        .any(|f| paths_equal_for_compare(f, &path))
                 {
                     targets.folders.push(path);
                 }
@@ -7155,12 +10895,12 @@ fn kill_targets_for_items(items: &[DeleteItem]) -> KillTargets {
                     .map(|e| e.to_string_lossy().eq_ignore_ascii_case("exe"))
                     .unwrap_or(false);
                 if is_exe
+                    && (overlaps_install || folder_name_matches)
                     && !path_is_within(&path, &windows_root())
                     && !targets
                         .exact_files
                         .iter()
-                        .any(|f| normalize_path_for_compare(f)
-                            == normalize_path_for_compare(&path))
+                        .any(|f| paths_equal_for_compare(f, &path))
                 {
                     targets.exact_files.push(path);
                 }
@@ -7168,8 +10908,14 @@ fn kill_targets_for_items(items: &[DeleteItem]) -> KillTargets {
             _ => {}
         }
     }
-    targets.folders.truncate(20);
-    targets.exact_files.truncate(50);
+    if targets.folders.len() > 20 {
+        targets.overflow_folders = targets.folders.len() - 20;
+        targets.folders.truncate(20);
+    }
+    if targets.exact_files.len() > 50 {
+        targets.overflow_exact_files = targets.exact_files.len() - 50;
+        targets.exact_files.truncate(50);
+    }
     targets
 }
 
@@ -7181,6 +10927,7 @@ fn kill_processes_for_targets(targets: &KillTargets) -> u32 {
         .folders
         .iter()
         .filter(|folder| !is_shared_kill_folder(folder))
+        .filter_map(|folder| canonicalize_for_kill(folder))
         .map(|folder| {
             format!(
                 "{}\\",
@@ -7192,38 +10939,57 @@ fn kill_processes_for_targets(targets: &KillTargets) -> u32 {
         .exact_files
         .iter()
         .filter(|file| !path_is_within(file, &windows_root()))
+        .filter_map(|file| canonicalize_for_kill(file))
         .map(|file| file.to_string_lossy().to_string())
         .collect();
     if prefixes.is_empty() && exacts.is_empty() {
         return 0;
     }
-    let quote_list = |values: &[String]| -> String {
-        values
-            .iter()
-            .map(|value| format!("'{}'", delete_ps_escape(value)))
-            .collect::<Vec<_>>()
-            .join(",")
-    };
+    // 경로는 환경변수로 넘긴다(스크립트 주입 차단). 프로세스 경로도
+    // GetFullPath로 정규화해 8.3/상대 표기를 맞춘다. 시작 시각을
+    // 확인하지 못하면 PID 재사용 위험 때문에 종료하지 않는다.
     let script = format!(
-        "$n = 0; $prefixes = @({prefix_list}); $exacts = @({exact_list}); \
+        "$n = 0; \
+         function NormPath($p) {{ try {{ $full = [System.IO.Path]::GetFullPath($p) }} catch {{ $full = $p }}; \
+         if ($full.StartsWith('\\\\?\\UNC\\')) {{ return $full }}; \
+         if ($full.StartsWith('\\\\?\\')) {{ $full = $full.Substring(4) }}; return $full }}; \
+         $prefixes = @($env:DOHWA_KILL_PREFIXES -split \"`n\" | Where-Object {{ $_ }} | ForEach-Object {{ NormPath $_ }}); \
+         $exacts = @($env:DOHWA_KILL_EXACTS -split \"`n\" | Where-Object {{ $_ }} | ForEach-Object {{ NormPath $_ }}); \
          Get-Process | ForEach-Object {{ $proc = $_; \
          if ($proc.Id -eq {self_pid} -or $proc.Id -le 4 -or -not $proc.Path) {{ return }}; \
-         if ($proc.Path.StartsWith(($env:SystemRoot + '\\'), [System.StringComparison]::OrdinalIgnoreCase)) {{ return }}; \
+         $procPath = NormPath $proc.Path; \
+         if ($procPath.StartsWith($env:DOHWA_KILL_WINDOWS + '\\', [System.StringComparison]::OrdinalIgnoreCase)) {{ return }}; \
          $matched = $false; \
-         foreach ($exact in $exacts) {{ if ($proc.Path.Equals($exact, [System.StringComparison]::OrdinalIgnoreCase)) {{ $matched = $true; break }} }}; \
-         if (-not $matched) {{ foreach ($pre in $prefixes) {{ if ($proc.Path.StartsWith($pre, [System.StringComparison]::OrdinalIgnoreCase)) {{ $matched = $true; break }} }} }}; \
+         foreach ($exact in $exacts) {{ if ($procPath.Equals($exact, [System.StringComparison]::OrdinalIgnoreCase)) {{ $matched = $true; break }} }}; \
+         if (-not $matched) {{ foreach ($pre in $prefixes) {{ if ($procPath.StartsWith($pre, [System.StringComparison]::OrdinalIgnoreCase)) {{ $matched = $true; break }} }} }}; \
          if (-not $matched) {{ return }}; \
+         try {{ $startTime = $proc.StartTime }} catch {{ return }}; \
          try {{ $again = Get-Process -Id $proc.Id -ErrorAction Stop; \
-         if (-not $again.Path -or -not $again.Path.Equals($proc.Path, [System.StringComparison]::OrdinalIgnoreCase)) {{ return }}; \
-         try {{ if ($again.StartTime -ne $proc.StartTime) {{ return }} }} catch {{}}; \
+         if (-not $again.Path) {{ return }}; \
+         $againPath = NormPath $again.Path; \
+         if (-not $againPath.Equals($procPath, [System.StringComparison]::OrdinalIgnoreCase)) {{ return }}; \
+         try {{ $againStart = $again.StartTime }} catch {{ return }}; \
+         if ($againStart -ne $startTime) {{ return }}; \
          Stop-Process -Id $again.Id -Force -ErrorAction Stop; $n++ }} catch {{}} }}; \
          Write-Output $n",
-        prefix_list = quote_list(&prefixes),
-        exact_list = quote_list(&exacts),
         self_pid = std::process::id()
     );
-    let killed = match run_powershell_timeout(&script, 30) {
-        Ok((_, stdout, _)) => stdout
+    let killed = match run_powershell_timeout_code(
+        &script,
+        30,
+        &[
+            ("DOHWA_KILL_PREFIXES", &prefixes.join("\n")),
+            ("DOHWA_KILL_EXACTS", &exacts.join("\n")),
+            (
+                "DOHWA_KILL_WINDOWS",
+                &windows_root()
+                    .to_string_lossy()
+                    .trim_end_matches('\\')
+                    .to_string(),
+            ),
+        ],
+    ) {
+        Ok((_, _, stdout, _)) => stdout
             .lines()
             .last()
             .and_then(|line| line.trim().parse::<u32>().ok())
@@ -7252,6 +11018,8 @@ fn kill_processes_under(folders: &[PathBuf]) -> u32 {
             .cloned()
             .collect(),
         exact_files: Vec::new(),
+        overflow_folders: 0,
+        overflow_exact_files: 0,
     };
     kill_processes_for_targets(&targets)
 }
@@ -7271,11 +11039,27 @@ fn pair_failures_with_items<'a>(
         failed.into_iter().map(Some).collect();
     let mut pairs: Vec<(&DeleteItem, DeleteFailure)> = Vec::new();
     for item in items {
-        let found = remaining.iter().position(|slot| {
-            slot.as_ref()
-                .map(|failure| failure.path.eq_ignore_ascii_case(&item.path))
-                .unwrap_or(false)
-        });
+        // 종류까지 맞는 실패를 먼저 찾고, kind가 없는 옛 결과만 경로로 맞춘다.
+        let found = remaining
+            .iter()
+            .position(|slot| {
+                slot.as_ref()
+                    .map(|failure| {
+                        failure.path.eq_ignore_ascii_case(&item.path)
+                            && failure.kind == item.kind
+                    })
+                    .unwrap_or(false)
+            })
+            .or_else(|| {
+                remaining.iter().position(|slot| {
+                    slot.as_ref()
+                        .map(|failure| {
+                            failure.path.eq_ignore_ascii_case(&item.path)
+                                && failure.kind.is_empty()
+                        })
+                        .unwrap_or(false)
+                })
+            });
         if let Some(position) = found {
             if let Some(failure) = remaining[position].take() {
                 pairs.push((item, failure));
@@ -7293,7 +11077,22 @@ fn delete_with_kill_retry(
     use_trash: bool,
     backup_dir: Option<&Path>,
 ) -> (Vec<String>, Vec<DeleteFailure>) {
-    kill_processes_for_targets(&kill_targets_for_items(items));
+    let initial_targets = kill_targets_for_items(items);
+    let overflow_notice =
+        if initial_targets.overflow_folders > 0 || initial_targets.overflow_exact_files > 0 {
+            Some(DeleteFailure {
+                path: "프로세스 종료 상한".into(),
+                error: format!(
+                    "종료 대상 상한을 넘어 폴더 {}개/파일 {}개 아래 프로세스는 종료하지 않았어요. 잠긴 항목은 재시도나 재부팅 예약으로 처리해요.",
+                    initial_targets.overflow_folders,
+                    initial_targets.overflow_exact_files
+                ),
+                kind: "notice".into(),
+            })
+        } else {
+            None
+        };
+    kill_processes_for_targets(&initial_targets);
     let (mut deleted, failed) = delete_items_parallel(items, use_trash, backup_dir);
     // 파일/폴더 실패만 프로세스 종료 후 한 번 더 시도한다.
     let (pairs, unpaired) = pair_failures_with_items(items, failed);
@@ -7307,6 +11106,9 @@ fn delete_with_kill_retry(
         }
     }
     if retry_items.is_empty() {
+        if let Some(notice) = overflow_notice {
+            kept_failed.push(notice);
+        }
         return (deleted, kept_failed);
     }
     kill_processes_for_targets(&kill_targets_for_items(&retry_items));
@@ -7314,6 +11116,9 @@ fn delete_with_kill_retry(
         delete_items_parallel(&retry_items, use_trash, backup_dir);
     deleted.extend(retry_deleted);
     kept_failed.extend(retry_failed);
+    if let Some(notice) = overflow_notice {
+        kept_failed.push(notice);
+    }
     (deleted, kept_failed)
 }
 
@@ -7361,6 +11166,8 @@ fn schedule_reboot_delete(
     let mut resolved: Vec<String> = Vec::new();
     let mut scheduled: Vec<String> = Vec::new();
     let mut still_failed: Vec<DeleteFailure> = unpaired;
+    // 부모/자식이 함께 실패해도 같은 경로를 두 번 예약/계산하지 않는다.
+    let mut already_scheduled: HashSet<String> = HashSet::new();
     for (item, failure) in pairs {
         if !is_fs_kind(&item.kind) || is_validation_error(&failure.error) {
             still_failed.push(failure);
@@ -7386,6 +11193,7 @@ fn schedule_reboot_delete(
                     still_failed.push(DeleteFailure {
                         path: failure.path,
                         error: format!("{} ({e})", failure.error),
+                        kind: failure.kind,
                     });
                     continue;
                 }
@@ -7397,6 +11205,7 @@ fn schedule_reboot_delete(
                     still_failed.push(DeleteFailure {
                         path: failure.path,
                         error: format!("{} ({e})", failure.error),
+                        kind: failure.kind,
                     });
                     continue;
                 }
@@ -7446,12 +11255,25 @@ fn schedule_reboot_delete(
             entries.sort_by_key(|e| std::cmp::Reverse(e.components().count()));
         }
         entries.push(path);
+        // 같은 경로 중복 제거 (이중 계산 방지)
+        let mut entry_seen: HashSet<String> = HashSet::new();
+        entries.retain(|entry| {
+            entry_seen.insert(normalize_path_for_compare(entry))
+        });
         let total = entries.len();
         let mut scheduled_count = 0usize;
         let mut schedule_errors: Vec<String> = Vec::new();
         for entry in &entries {
+            let key = normalize_path_for_compare(entry);
+            if already_scheduled.contains(&key) {
+                scheduled_count += 1;
+                continue;
+            }
             match schedule_one(entry) {
-                Ok(()) => scheduled_count += 1,
+                Ok(()) => {
+                    already_scheduled.insert(key);
+                    scheduled_count += 1;
+                }
                 Err(e) => {
                     if schedule_errors.len() < 3 {
                         schedule_errors.push(format!("{}: {e}", entry.display()));
@@ -7464,12 +11286,16 @@ fn schedule_reboot_delete(
             scheduled.push(failure.path);
         } else {
             if scheduled_count > 0 {
-                scheduled.push(format!(
-                    "{} (부분 예약 {scheduled_count}/{total}개)",
-                    failure.path
-                ));
+                // 프론트 대조가 깨지지 않게 scheduled에는 원래 경로만 넣고
+                // 부분 예약 개수는 실패 사유에 적는다.
+                scheduled.push(failure.path.clone());
             }
             let mut reasons: Vec<String> = Vec::new();
+            if scheduled_count > 0 {
+                reasons.push(format!(
+                    "부분 예약 {scheduled_count}/{total}개는 재부팅 시 삭제돼요"
+                ));
+            }
             if unscheduled_count > 0 {
                 reasons.push(format!(
                     "재부팅 예약 실패 {unscheduled_count}개: {}",
@@ -7495,6 +11321,7 @@ fn schedule_reboot_delete(
                     failure.error,
                     reasons.join(" / ")
                 ),
+                kind: failure.kind,
             });
         }
     }
@@ -7562,6 +11389,32 @@ fn validate_elevated_paths(request_file: &Path, result_file: &Path) -> Result<Pa
     {
         return Err("앱 데이터 폴더가 링크여서 관리자 삭제를 중단했어요.".into());
     }
+    // 이름만 같은 폴더가 아니라 실제 app_data 경로인지 대조한다.
+    // 단, 승격이 다른 관리자 계정으로 이뤄지면 이 프로세스의 APPDATA는
+    // 관리자 프로필이라 원래 사용자 app_data와 달라진다. 그 경우에도
+    // 막히지 않게, canonical 경로가 "...\AppData\Roaming\<식별자>"
+    // 패턴인 경우만 함께 허용한다 (UNC/장치 경로는 거부).
+    let parent_canonical = std::fs::canonicalize(request_parent)
+        .map_err(|_| "앱 데이터 폴더를 확인할 수 없어요.".to_string())?;
+    if is_unc_path(&parent_canonical) || is_device_path(&parent_canonical) {
+        return Err("관리자 파일이 실제 앱 데이터 폴더에 없어요.".into());
+    }
+    let same_as_own_app_data = known_folder_for_env("APPDATA")
+        .map(|roaming| roaming.join(APP_DATA_DIR_NAME))
+        .and_then(|actual| std::fs::canonicalize(actual).ok())
+        .map(|actual_canonical| {
+            normalize_path_for_compare(&parent_canonical)
+                == normalize_path_for_compare(&actual_canonical)
+        })
+        .unwrap_or(false);
+    let components = path_components_lower(&parent_canonical);
+    let roaming_pattern = components.len() >= 3
+        && components[components.len() - 3] == "appdata"
+        && components[components.len() - 2] == "roaming"
+        && components[components.len() - 1] == APP_DATA_DIR_NAME;
+    if !same_as_own_app_data && !roaming_pattern {
+        return Err("관리자 파일이 실제 앱 데이터 폴더에 없어요.".into());
+    }
     let request_name = request_file
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
@@ -7570,8 +11423,10 @@ fn validate_elevated_paths(request_file: &Path, result_file: &Path) -> Result<Pa
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_default();
-    let request_token = elevated_file_token(&request_name, "elevated-request-");
-    let result_token = elevated_file_token(&result_name, "elevated-result-");
+    let request_token = elevated_file_token(&request_name, "elevated-request-")
+        .or_else(|| elevated_file_token(&request_name, "elevated-restore-request-"));
+    let result_token = elevated_file_token(&result_name, "elevated-result-")
+        .or_else(|| elevated_file_token(&result_name, "elevated-restore-result-"));
     if request_token.is_none() || request_token != result_token {
         return Err("관리자 삭제 파일 이름이 올바르지 않아요.".into());
     }
@@ -7691,32 +11546,60 @@ fn run_elevated_delete(
         .map_err(|e| format!("관리자 삭제 요청 저장 실패: {e}"))?;
     write_new_file(&request_file, text.as_bytes())
         .map_err(|e| format!("관리자 삭제 요청 저장 실패: {e}"))?;
+    // 요청 해시를 인자로 넘겨 헬퍼가 파일 변조를 대조하게 한다.
+    let request_hash = sha256_hex(text.as_bytes());
 
     let exe = std::env::current_exe()
         .map_err(|e| format!("실행 파일 경로를 찾지 못했어요: {e}"))?;
+    // 경로는 스크립트 문자열이 아니라 환경변수로 넘긴다(주입 차단).
     let script = format!(
-        "try {{ $p = Start-Process -FilePath '{}' -ArgumentList '--elevated-delete','{}','{}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode }} catch {{ exit 1223 }}",
-        delete_ps_escape(&exe.to_string_lossy()),
-        delete_ps_escape(&request_file.to_string_lossy()),
-        delete_ps_escape(&result_file.to_string_lossy())
+        "try {{ $p = Start-Process -FilePath $env:DOHWA_ELEV_EXE -ArgumentList '--elevated-delete',$env:DOHWA_ELEV_REQUEST,$env:DOHWA_ELEV_RESULT,$env:DOHWA_ELEV_HASH -Verb RunAs -Wait -PassThru; exit $p.ExitCode }} {}",
+        PS_ELEVATION_CATCH
     );
     // UAC 승인 대기 시간을 넉넉히 준다.
-    let run = run_powershell_timeout(&script, 900);
-    let result = match run {
-        Ok((true, _, _)) => {
-            let meta = std::fs::symlink_metadata(&result_file)
-                .map_err(|e| format!("관리자 삭제 결과를 읽지 못했어요: {e}"))?;
-            if meta.file_type().is_symlink() || meta.len() > 4 * 1024 * 1024 {
-                Err("관리자 삭제 결과 파일을 확인할 수 없어요.".into())
-            } else {
-                let text = std::fs::read_to_string(&result_file)
-                    .map_err(|e| format!("관리자 삭제 결과를 읽지 못했어요: {e}"))?;
-                serde_json::from_str::<DeleteResult>(&text)
-                    .map_err(|e| format!("관리자 삭제 결과 해석 실패: {e}"))
-            }
+    let run = run_powershell_timeout_code(
+        &script,
+        900,
+        &[
+            ("DOHWA_ELEV_EXE", &exe.to_string_lossy()),
+            (
+                "DOHWA_ELEV_REQUEST",
+                &request_file.to_string_lossy(),
+            ),
+            ("DOHWA_ELEV_RESULT", &result_file.to_string_lossy()),
+            ("DOHWA_ELEV_HASH", &request_hash),
+        ],
+    );
+    // 결과 파일이 유효하면 헬퍼 종료 코드와 무관하게 그 결과를 쓴다.
+    // 단 UAC 취소 마커가 있으면 취소로 처리한다.
+    let read_result = |result_file: &Path| -> Result<DeleteResult, String> {
+        let meta = std::fs::symlink_metadata(result_file)
+            .map_err(|e| format!("관리자 삭제 결과를 읽지 못했어요: {e}"))?;
+        if meta.file_type().is_symlink() || meta.len() > 4 * 1024 * 1024 {
+            return Err("관리자 삭제 결과 파일을 확인할 수 없어요.".into());
         }
-        Ok((false, _, _)) => Err("관리자 권한 승인이 거부됐거나 실행에 실패했어요.".into()),
-        Err(e) => Err(e),
+        let text = std::fs::read_to_string(result_file)
+            .map_err(|e| format!("관리자 삭제 결과를 읽지 못했어요: {e}"))?;
+        serde_json::from_str::<DeleteResult>(&text)
+            .map_err(|e| format!("관리자 삭제 결과 해석 실패: {e}"))
+    };
+    let result = match run {
+        Ok((_, _, stdout, _)) if is_uac_cancelled(&stdout) => {
+            Err("관리자 권한 승인이 취소됐어요.".into())
+        }
+        Ok((_, Some(0), _, _)) => read_result(&result_file),
+        Ok((_, code, stdout, _)) => match read_result(&result_file) {
+            Ok(result) => Ok(result),
+            Err(_) => Err(format!(
+                "관리자 삭제 헬퍼가 실패했어요 (종료 코드 {}). {}",
+                code.map(|c| c.to_string()).unwrap_or_else(|| "?".into()),
+                elevation_failure_message(&stdout)
+                    .unwrap_or_else(|| "승인 거부와는 다른 오류예요.".into())
+            )),
+        },
+        Err(e) => Err(format!(
+            "관리자 삭제가 제한 시간 안에 끝나지 않았어요. 승인 창이 열려 있거나 삭제가 진행 중일 수 있어요. ({e})"
+        )),
     };
     let _ = std::fs::remove_file(&request_file);
     let _ = std::fs::remove_file(&result_file);
@@ -7728,14 +11611,18 @@ fn run_elevated_delete(
 #[cfg(windows)]
 fn elevated_delete_main() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() < 2 || args[1] != "--elevated-delete" {
+    if args.len() < 2
+        || (args[1] != "--elevated-delete" && args[1] != "--elevated-restore-point")
+    {
         return None;
     }
-    if args.len() != 4 {
+    if args.len() != 5 {
         return Some(1);
     }
+    let mode = args[1].clone();
     let request_file = PathBuf::from(&args[2]);
     let result_file = PathBuf::from(&args[3]);
+    let expected_hash = args[4].clone();
     let code = (|| -> Result<(), String> {
         let app_data = validate_elevated_paths(&request_file, &result_file)?;
         let meta = std::fs::metadata(&request_file)
@@ -7743,13 +11630,60 @@ fn elevated_delete_main() -> Option<i32> {
         if meta.len() > 4 * 1024 * 1024 {
             return Err("관리자 삭제 요청이 너무 커요.".into());
         }
-        let text = std::fs::read_to_string(&request_file)
+        let bytes = std::fs::read(&request_file)
             .map_err(|e| format!("요청 읽기 실패: {e}"))?;
+        // 인자로 받은 해시와 요청 파일 내용을 대조한다.
+        if expected_hash.len() != 64
+            || !sha256_hex(&bytes).eq_ignore_ascii_case(&expected_hash)
+        {
+            return Err("관리자 요청 해시가 맞지 않아 중단했어요.".into());
+        }
+        let text = String::from_utf8(bytes)
+            .map_err(|_| "요청 해석 실패".to_string())?;
+        if mode == "--elevated-restore-point" {
+            #[derive(Deserialize)]
+            struct RestoreRequest {
+                description: String,
+            }
+            let request: RestoreRequest = serde_json::from_str(&text)
+                .map_err(|e| format!("요청 해석 실패: {e}"))?;
+            let result = create_restore_point_local(&request.description);
+            let out = serde_json::to_string(&result)
+                .map_err(|e| format!("결과 저장 실패: {e}"))?;
+            write_new_file(&result_file, out.as_bytes())
+                .map_err(|e| format!("결과 저장 실패: {e}"))?;
+            return Ok(());
+        }
         let request: ElevatedRequest =
             serde_json::from_str(&text).map_err(|e| format!("요청 해석 실패: {e}"))?;
         if request.items.len() > 2000
             || request.items.iter().any(|item| {
                 item.path.chars().count() > 4096
+                    || item
+                        .program_name
+                        .as_deref()
+                        .map(|v| v.chars().count() > 512)
+                        .unwrap_or(false)
+                    || item
+                        .publisher
+                        .as_deref()
+                        .map(|v| v.chars().count() > 512)
+                        .unwrap_or(false)
+                    || item
+                        .install_location
+                        .as_deref()
+                        .map(|v| v.chars().count() > 1024)
+                        .unwrap_or(false)
+                    || item
+                        .program_id
+                        .as_deref()
+                        .map(|v| v.chars().count() > 1024)
+                        .unwrap_or(false)
+                    || item
+                        .confidence
+                        .as_deref()
+                        .map(|v| !matches!(v, "high" | "medium" | "low"))
+                        .unwrap_or(false)
                     || !matches!(
                         item.kind.as_str(),
                         "folder" | "file" | "shortcut" | "registry" | "regvalue"
@@ -7800,6 +11734,64 @@ fn elevated_delete_main() -> Option<i32> {
     None
 }
 
+/// 오래된 백업 폴더를 정리한다. 최근 30개는 무조건 남기고, 그보다
+/// 오래된 것 중 30일이 지난 폴더만 지운다. 우리 패턴(backup-*)이고
+/// 링크가 아닌 폴더만 대상이다.
+fn prune_old_backup_dirs(backups_root: &Path) {
+    let Ok(entries) = std::fs::read_dir(backups_root) else {
+        return;
+    };
+    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in entries.filter_map(|e| e.ok()) {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("backup-") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        if let Ok(modified) = meta.modified() {
+            dirs.push((modified, path));
+        }
+    }
+    dirs.sort_by(|a, b| b.0.cmp(&a.0));
+    let now = std::time::SystemTime::now();
+    for (modified, path) in dirs.into_iter().skip(30) {
+        let old = now
+            .duration_since(modified)
+            .map(|age| age.as_secs() > 30 * 24 * 3600)
+            .unwrap_or(false);
+        if old {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+}
+
+/// 폴더 안에 파일이 하나라도 있는지 본다 (빈 백업 폴더 정리용).
+fn dir_has_any_file(dir: &Path) -> bool {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in entries.filter_map(|e| e.ok()) {
+            let path = entry.path();
+            if path.is_dir()
+                && !entry.file_type().map(|t| t.is_symlink()).unwrap_or(false)
+            {
+                stack.push(path);
+            } else if path.is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[cfg(windows)]
 fn delete_leftovers_impl(
     app: AppHandle,
@@ -7807,6 +11799,24 @@ fn delete_leftovers_impl(
     use_trash: bool,
     registry_backup: bool,
 ) -> Result<DeleteResult, String> {
+    // 항목 수 상한과 중복 제거. 상한 초과는 조용히 자르지 않고 거부한다.
+    const MAX_DELETE_ITEMS: usize = 2000;
+    if items.len() > MAX_DELETE_ITEMS {
+        return Err(format!(
+            "한 번에 삭제할 수 있는 항목은 {MAX_DELETE_ITEMS}개까지예요. 나눠서 삭제해주세요."
+        ));
+    }
+    let mut seen_items: HashSet<String> = HashSet::new();
+    let items: Vec<DeleteItem> = items
+        .into_iter()
+        .filter(|item| {
+            seen_items.insert(format!(
+                "{}|{}",
+                item.kind.to_lowercase(),
+                item.path.to_lowercase()
+            ))
+        })
+        .collect();
     let app_data = app
         .path()
         .app_data_dir()
@@ -7824,6 +11834,7 @@ fn delete_leftovers_impl(
         let backups_root = app_data.join("backups");
         std::fs::create_dir_all(&backups_root)
             .map_err(|e| format!("백업 폴더 생성 실패: {e}"))?;
+        prune_old_backup_dirs(&backups_root);
         let millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
@@ -7888,6 +11899,7 @@ fn delete_leftovers_impl(
                         .map(|f| DeleteFailure {
                             path: f.path,
                             error: format!("{} (관리자 재시도 실패: {e})", f.error),
+                            kind: f.kind,
                         })
                         .collect();
                     if use_trash {
@@ -7904,11 +11916,22 @@ fn delete_leftovers_impl(
         }
     }
 
+    // 백업 파일이 하나도 안 생겼으면 빈 백업 폴더를 지우고 경로를 비운다.
+    let backup_dir = match backup_dir {
+        Some(dir) if dir_has_any_file(&dir) => {
+            Some(dir.to_string_lossy().to_string())
+        }
+        Some(dir) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            None
+        }
+        None => None,
+    };
     Ok(DeleteResult {
         deleted,
         failed: final_failed,
         scheduled,
-        backup_dir: backup_dir.map(|p| p.to_string_lossy().to_string()),
+        backup_dir,
     })
 }
 
@@ -7940,7 +11963,23 @@ async fn delete_leftovers(
 // 시스템 복원 지점
 // ---------------------------------------------------------------------------
 
-fn create_restore_point_impl(description: &str) -> RestorePointResult {
+fn restore_point_result(
+    success: bool,
+    status: &str,
+    message: String,
+) -> RestorePointResult {
+    RestorePointResult {
+        success,
+        message,
+        status: status.to_string(),
+        needs_admin: status == "needs_admin",
+        skipped: status == "skipped",
+    }
+}
+
+/// 현재 권한으로 복원 지점을 만든다. 실패 사유를 status로 구분한다:
+/// created | skipped | needs_admin | disabled | failed | unsupported
+fn create_restore_point_local(description: &str) -> RestorePointResult {
     #[cfg(windows)]
     {
         let description: String = description
@@ -7970,10 +12009,7 @@ fn create_restore_point_impl(description: &str) -> RestorePointResult {
         );
         match run_powershell_timeout(&script, 180) {
             Ok((true, stdout, _stderr)) if stdout.contains("RESTORE_POINT_OK") => {
-                RestorePointResult {
-                    success: true,
-                    message: "복원 지점을 만들었어요.".into(),
-                }
+                restore_point_result(true, "created", "복원 지점을 만들었어요.".into())
             }
             Ok((_ok, stdout, stderr)) => {
                 let detail = stdout
@@ -7991,53 +12027,199 @@ fn create_restore_point_impl(description: &str) -> RestorePointResult {
                     .filter(|detail| !detail.is_empty())
                     .unwrap_or_else(|| command_error_summary(&stdout, &stderr, 200));
                 let lower = format!("{stdout}\n{stderr}").to_lowercase();
-                let hint = if stdout.contains("RESTORE_POINT_SKIPPED")
+                let (status, hint) = if stdout.contains("RESTORE_POINT_SKIPPED")
                     || lower.contains("1440")
                     || lower.contains("already")
                 {
-                    "최근에 만든 복원 지점이 있어 건너뛰었을 수 있어요."
+                    (
+                        "skipped",
+                        "최근에 만든 복원 지점이 있어 건너뛰었어요.",
+                    )
                 } else if lower.contains("administrator")
                     || lower.contains("관리자")
                     || lower.contains("access is denied")
                     || lower.contains("액세스가 거부")
+                    || lower.contains("elevation")
+                    || lower.contains("승격")
                 {
-                    "관리자 권한이 필요할 수 있어요."
+                    ("needs_admin", "관리자 권한이 필요해요.")
+                } else if lower.contains("system protection")
+                    || lower.contains("시스템 보호")
+                    || lower.contains("disabled")
+                    || lower.contains("사용할 수 없")
+                    || lower.contains("not enabled")
+                {
+                    (
+                        "disabled",
+                        "시스템 보호가 꺼져 있어 복원 지점을 만들 수 없어요.",
+                    )
                 } else {
-                    "시스템 보호가 꺼져 있거나 권한이 부족할 수 있어요."
+                    (
+                        "failed",
+                        "시스템 보호가 꺼져 있거나 권한이 부족할 수 있어요.",
+                    )
                 };
-                RestorePointResult {
-                    success: false,
-                    message: if detail.is_empty() {
+                restore_point_result(
+                    false,
+                    status,
+                    if detail.is_empty() {
                         format!("복원 지점을 만들지 못했어요. {hint}")
                     } else {
                         format!("복원 지점을 만들지 못했어요. {hint} ({detail})")
                     },
-                }
+                )
             }
-            Err(e) => RestorePointResult {
-                success: false,
-                message: format!("복원 지점 생성 실행 실패: {e}"),
-            },
+            Err(e) => restore_point_result(
+                false,
+                "failed",
+                format!("복원 지점 생성 실행 실패: {e}"),
+            ),
         }
     }
     #[cfg(not(windows))]
     {
         let _ = description;
-        RestorePointResult {
-            success: false,
-            message: "복원 지점은 Windows에서만 만들 수 있어요.".into(),
+        restore_point_result(
+            false,
+            "unsupported",
+            "복원 지점은 Windows에서만 만들 수 있어요.".into(),
+        )
+    }
+}
+
+/// 관리자 권한 헬퍼로 복원 지점 생성을 재시도한다.
+#[cfg(windows)]
+fn run_elevated_restore_point(
+    app_data: &Path,
+    description: &str,
+) -> Result<RestorePointResult, String> {
+    std::fs::create_dir_all(app_data)
+        .map_err(|e| format!("앱 데이터 폴더 생성 실패: {e}"))?;
+    if std::fs::symlink_metadata(app_data)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(true)
+    {
+        return Err("앱 데이터 폴더가 링크여서 중단했어요.".into());
+    }
+    let token = random_token();
+    let request_file =
+        app_data.join(format!("elevated-restore-request-{token}.json"));
+    let result_file =
+        app_data.join(format!("elevated-restore-result-{token}.json"));
+    let text = serde_json::to_string(&serde_json::json!({
+        "description": description.chars().take(200).collect::<String>(),
+    }))
+    .map_err(|e| format!("요청 저장 실패: {e}"))?;
+    write_new_file(&request_file, text.as_bytes())
+        .map_err(|e| format!("요청 저장 실패: {e}"))?;
+    let request_hash = sha256_hex(text.as_bytes());
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("실행 파일 경로를 찾지 못했어요: {e}"))?;
+    let script = format!(
+        "try {{ $p = Start-Process -FilePath $env:DOHWA_ELEV_EXE -ArgumentList '--elevated-restore-point',$env:DOHWA_ELEV_REQUEST,$env:DOHWA_ELEV_RESULT,$env:DOHWA_ELEV_HASH -Verb RunAs -Wait -PassThru; exit $p.ExitCode }} {}",
+        PS_ELEVATION_CATCH
+    );
+    let run = run_powershell_timeout_code(
+        &script,
+        900,
+        &[
+            ("DOHWA_ELEV_EXE", &exe.to_string_lossy()),
+            (
+                "DOHWA_ELEV_REQUEST",
+                &request_file.to_string_lossy(),
+            ),
+            ("DOHWA_ELEV_RESULT", &result_file.to_string_lossy()),
+            ("DOHWA_ELEV_HASH", &request_hash),
+        ],
+    );
+    let read_result = |result_file: &Path| -> Result<RestorePointResult, String> {
+        let meta = std::fs::symlink_metadata(result_file)
+            .map_err(|e| format!("결과를 읽지 못했어요: {e}"))?;
+        if meta.file_type().is_symlink() || meta.len() > 1024 * 1024 {
+            return Err("결과 파일을 확인할 수 없어요.".into());
         }
+        let text = std::fs::read_to_string(result_file)
+            .map_err(|e| format!("결과를 읽지 못했어요: {e}"))?;
+        serde_json::from_str::<RestorePointResult>(&text)
+            .map_err(|e| format!("결과 해석 실패: {e}"))
+    };
+    let result = match run {
+        Ok((_, _, stdout, _)) if is_uac_cancelled(&stdout) => {
+            Err("관리자 권한 승인이 취소됐어요.".into())
+        }
+        Ok((_, Some(0), _, _)) => read_result(&result_file),
+        Ok((_, code, stdout, _)) => match read_result(&result_file) {
+            Ok(result) => Ok(result),
+            Err(_) => Err(format!(
+                "관리자 헬퍼가 실패했어요 (종료 코드 {}). {}",
+                code.map(|c| c.to_string()).unwrap_or_else(|| "?".into()),
+                elevation_failure_message(&stdout)
+                    .unwrap_or_else(|| "승인 거부와는 다른 오류예요.".into())
+            )),
+        },
+        Err(e) => Err(format!(
+            "복원 지점 생성이 제한 시간 안에 끝나지 않았어요. 승인 창이 열려 있거나 진행 중일 수 있어요. ({e})"
+        )),
+    };
+    let _ = std::fs::remove_file(&request_file);
+    let _ = std::fs::remove_file(&result_file);
+    result
+}
+
+fn create_restore_point_impl(
+    app: Option<&AppHandle>,
+    description: &str,
+) -> RestorePointResult {
+    let first = create_restore_point_local(description);
+    if first.success || first.status != "needs_admin" {
+        return first;
+    }
+    // 관리자 권한 문제일 때만 승격 헬퍼로 한 번 재시도한다.
+    #[cfg(windows)]
+    {
+        if let Some(app) = app {
+            if let Ok(app_data) = app.path().app_data_dir() {
+                return match run_elevated_restore_point(&app_data, description) {
+                    Ok(result) => result,
+                    Err(e) => restore_point_result(
+                        false,
+                        "needs_admin",
+                        format!(
+                            "관리자 권한으로 복원 지점을 만들지 못했어요. {e}"
+                        ),
+                    ),
+                };
+            }
+        }
+        restore_point_result(
+            false,
+            "needs_admin",
+            "관리자 권한이 필요해 복원 지점을 만들지 못했어요.".into(),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        first
     }
 }
 
 #[tauri::command]
-async fn create_restore_point(description: String) -> RestorePointResult {
-    tauri::async_runtime::spawn_blocking(move || create_restore_point_impl(&description))
-        .await
-        .unwrap_or(RestorePointResult {
-            success: false,
-            message: "복원 지점 생성이 중단됐어요.".into(),
-        })
+async fn create_restore_point(
+    app: AppHandle,
+    description: String,
+) -> RestorePointResult {
+    tauri::async_runtime::spawn_blocking(move || {
+        create_restore_point_impl(Some(&app), &description)
+    })
+    .await
+    .unwrap_or_else(|_| {
+        restore_point_result(
+            false,
+            "failed",
+            "복원 지점 생성이 중단됐어요.".into(),
+        )
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -8065,7 +12247,21 @@ fn read_history(app: &AppHandle) -> Result<Vec<HistoryEntry>, String> {
     let file = history_file(app)?;
     // 손상 시 격리 후 오류를 돌려준다 (빈 기록으로 덮어쓰지 않음).
     match read_json_file_or_quarantine::<Vec<HistoryEntry>>(&file) {
-        Ok(Some(entries)) => Ok(entries),
+        Ok(Some(mut entries)) => {
+            // 내용 검증: 비정상 항목은 버리고 최근 500개만 유지한다.
+            entries.retain(|e| {
+                !e.action.is_empty()
+                    && e.action.chars().count() <= 64
+                    && e.target.chars().count() <= 8192
+                    && e.detail.chars().count() <= 8192
+                    && e.result.chars().count() <= 64
+            });
+            if entries.len() > 500 {
+                let excess = entries.len() - 500;
+                entries.drain(0..excess);
+            }
+            Ok(entries)
+        }
         Ok(None) => Ok(Vec::new()),
         Err(e) => Err(format!("기록 읽기 실패: {e}")),
     }
@@ -8114,8 +12310,20 @@ async fn add_history(app: AppHandle, entry: NewHistoryEntry) -> Result<(), Strin
         validate_history_entry(&entry)?;
         let _guard = records_lock();
         let mut entries = read_history(&app)?;
+        // 같은 기록이 짧은 시간 안에 다시 들어오면 중복으로 보고 건너뛴다
+        // (프론트 이중 호출/재시도 방지).
+        let now = now_secs();
+        if entries.iter().rev().take(20).any(|e| {
+            e.action == entry.action
+                && e.target == entry.target
+                && e.result == entry.result
+                && e.detail == entry.detail
+                && now.saturating_sub(e.timestamp) <= 30
+        }) {
+            return Ok(());
+        }
         entries.push(HistoryEntry {
-            timestamp: now_secs(),
+            timestamp: now,
             action: entry.action,
             target: entry.target,
             result: entry.result,
@@ -8143,7 +12351,29 @@ fn record_new_installs(app: &AppHandle, programs: &[Program]) -> Result<(), Stri
         .map_err(|e| format!("앱 데이터 폴더를 찾지 못했어요: {e}"))?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("앱 데이터 폴더 생성 실패: {e}"))?;
     let known_file = dir.join("known_programs.json");
-    let current_ids: Vec<String> = programs.iter().map(|p| p.id.to_lowercase()).collect();
+    // 레지스트리 읽기 실패 등으로 목록이 비면 기준점을 덮지 않는다.
+    // (다음 실행 때 전량이 새 설치로 기록되는 것 방지)
+    if programs.is_empty() {
+        return Ok(());
+    }
+    // 긴 id는 해시로 줄여 저장한다. 예전처럼 길이로 걸러내면 그 프로그램이
+    // 매번 새 설치로 다시 기록된다.
+    fn known_key(id: &str) -> String {
+        let lower = id.trim().to_lowercase();
+        if lower.chars().count() <= 512 {
+            lower
+        } else {
+            format!("sha256:{}", sha256_hex(lower.as_bytes()))
+        }
+    }
+    let mut current_ids: Vec<String> = Vec::new();
+    let mut current_seen: HashSet<String> = HashSet::new();
+    for program in programs {
+        let key = known_key(&program.id);
+        if current_seen.insert(key.clone()) {
+            current_ids.push(key);
+        }
+    }
     let seed = |ids: &[String]| -> Result<(), String> {
         let text = serde_json::to_string(ids)
             .map_err(|e| format!("설치 목록 저장 실패: {e}"))?;
@@ -8155,7 +12385,14 @@ fn record_new_installs(app: &AppHandle, programs: &[Program]) -> Result<(), Stri
         match read_json_file_or_quarantine::<Vec<String>>(&known_file) {
             Ok(Some(ids)) => ids
                 .into_iter()
-                .filter(|id| id.chars().count() <= 1024)
+                .filter(|id| !id.trim().is_empty())
+                .map(|id| {
+                    if id.starts_with("sha256:") {
+                        id
+                    } else {
+                        known_key(&id)
+                    }
+                })
                 .collect(),
             // 첫 실행: 현재 목록을 기준점으로만 저장하고 기록하지 않는다.
             Ok(None) => return seed(&current_ids),
@@ -8164,12 +12401,22 @@ fn record_new_installs(app: &AppHandle, programs: &[Program]) -> Result<(), Stri
             Err(_) => return seed(&current_ids),
         };
 
+    let mut new_seen: HashSet<String> = HashSet::new();
     let new_programs: Vec<&Program> = programs
         .iter()
-        .filter(|p| !p.system && !known.contains(&p.id.to_lowercase()))
+        .filter(|p| {
+            !p.system
+                && !known.contains(&known_key(&p.id))
+                && new_seen.insert(known_key(&p.id))
+        })
         .collect();
     if !new_programs.is_empty() {
         let mut entries = read_history(app)?;
+        let already_recorded: HashSet<(String, String)> = entries
+            .iter()
+            .filter(|e| e.action == "install")
+            .map(|e| (e.target.clone(), e.detail.clone()))
+            .collect();
         for p in new_programs {
             let mut detail_parts: Vec<String> = Vec::new();
             if !p.publisher.trim().is_empty() {
@@ -8181,12 +12428,16 @@ fn record_new_installs(app: &AppHandle, programs: &[Program]) -> Result<(), Stri
             if !p.install_date.trim().is_empty() {
                 detail_parts.push(format!("설치일 {}", p.install_date));
             }
+            let detail = detail_parts.join(" · ");
+            if already_recorded.contains(&(p.name.clone(), detail.clone())) {
+                continue;
+            }
             entries.push(HistoryEntry {
                 timestamp: now_secs(),
                 action: "install".into(),
                 target: p.name.clone(),
                 result: "성공".into(),
-                detail: detail_parts.join(" · "),
+                detail,
                 backup_dir: None,
             });
         }
@@ -8305,12 +12556,14 @@ fn run_powershell_with_timeout(
     sta: bool,
     timeout_secs: u64,
 ) -> Result<(bool, String), String> {
+    // 모든 PowerShell 실행에 UTF-8 출력을 강제한다.
+    let script = wrap_powershell_script(script);
     let mut args: Vec<&str> = vec!["-NoProfile", "-NonInteractive"];
     if sta {
         args.push("-STA");
     }
     args.push("-Command");
-    args.push(script);
+    args.push(&script);
     run_hidden_path(&powershell_exe(), &args, timeout_secs)
 }
 
@@ -8329,7 +12582,7 @@ fn validate_external_name(name: &str, allow_backslash: bool) -> Result<String, S
         return Err("잘못된 이름이에요.".into());
     }
     if name.chars().any(|c| {
-        c == '"' || c == '\'' || c.is_control() || (!allow_backslash && (c == '\\' || c == '/'))
+        c == '"' || c.is_control() || (!allow_backslash && (c == '\\' || c == '/'))
     }) {
         return Err("허용되지 않은 문자가 들어 있어요.".into());
     }
@@ -8379,21 +12632,6 @@ fn app_data_file(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
 // 잔여 검사 확장: 서비스 / 예약 작업 / 방화벽 규칙
 // ---------------------------------------------------------------------------
 
-/// 명령 문자열에서 실행 파일 경로만 뽑아 설치 폴더 아래인지 본다.
-/// 인자 안에 설치 경로가 언급된 경우는 매칭하지 않는다.
-fn command_exe_within_install(command: &str, install: &str) -> bool {
-    let install = install.trim().trim_matches('"');
-    if install.chars().count() < 6 {
-        return false;
-    }
-    let (exe, _) = parse_command(command.trim());
-    let exe = expand_env(exe.trim().trim_matches('"'));
-    if exe.is_empty() {
-        return false;
-    }
-    path_is_within(Path::new(&exe), Path::new(install))
-}
-
 /// 일반 토큰(흔한 단어/법인 접미사)을 뺀 토큰열이 후보 안에 연속으로
 /// 나타나는지 본다. 여러 단어 이름은 전부가 연속 일치해야 하고,
 /// 일반 토큰 하나만으로는 절대 매칭하지 않는다.
@@ -8412,54 +12650,101 @@ fn consecutive_significant_token_match(candidate: &str, raw_name: &str) -> bool 
     cand.windows(wanted.len()).any(|w| w == wanted.as_slice())
 }
 
+/// 서비스의 실제 실행 대상 경로를 구한다.
+/// svchost 호스트 서비스는 Parameters\ServiceDll이 기준이고,
+/// 그 외에는 ImagePath 실행 파일이 기준이다. 확인할 수 없으면 None.
+#[cfg(windows)]
+fn service_target_path(
+    image_raw: &str,
+    service_dll_raw: &str,
+) -> Option<PathBuf> {
+    let (exe, _args) = parse_command(image_raw.trim());
+    let exe_name = Path::new(exe.trim().trim_matches('"'))
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if exe_name == "svchost.exe" {
+        if service_dll_raw.trim().is_empty() {
+            return None;
+        }
+        return data_target_path(service_dll_raw);
+    }
+    command_target_path(image_raw)
+}
+
 /// 설치 폴더를 가리키거나 이름이 일치하는 Windows 서비스 검사.
+/// 이름만 일치하고 대상을 읽을 수 있는데 설치 폴더 밖이면 제외하고,
+/// 대상을 못 읽으면 low 표시 전용으로 올린다. 핵심 서비스와
+/// Windows 폴더 대상은 제외한다.
 #[cfg(windows)]
 fn scan_services(query: &LeftoverQuery) -> Vec<Leftover> {
     use winreg::enums::HKEY_LOCAL_MACHINE;
     use winreg::RegKey;
 
     let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let install = expand_env(query.install_location.trim().trim_matches('"'));
+    let mut seen = HashMap::new();
+    let install = install_dir_for_matching(query);
     let name_norm = normalize(&query.name);
     let name_generic = is_generic_name(&query.name);
 
     let hive = RegKey::predef(HKEY_LOCAL_MACHINE);
     let Ok(root) = hive.open_subkey(r"SYSTEM\CurrentControlSet\Services") else {
+        note_scan_warning("Windows 서비스 검사를 하지 못했어요.");
         return out;
     };
     for service_name in root.enum_keys().filter_map(|r| r.ok()) {
-        if service_name.contains('"') {
+        if service_name.contains('"') || is_core_service(&service_name) {
             continue;
         }
         let Ok(key) = root.open_subkey(&service_name) else {
             continue;
         };
         let image_raw: String = key.get_value::<String, _>("ImagePath").unwrap_or_default();
-        if image_raw.trim().is_empty() {
-            continue;
-        }
+        let service_dll: String = key
+            .open_subkey("Parameters")
+            .and_then(|k| k.get_value::<String, _>("ServiceDll"))
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| key.get_value::<String, _>("ServiceDll").ok())
+            .unwrap_or_default();
         let display_name: String = key
             .get_value::<String, _>("DisplayName")
             .unwrap_or_default();
         if display_name.contains('"') {
             continue;
         }
-        let image_clean = image_raw.trim().trim_start_matches(r"\??\");
-        let (exe, _) = parse_command(image_clean);
-        let exe_expanded = expand_env(exe.trim().trim_matches('"'));
-        let exe_lower = exe_expanded.to_lowercase();
-
-        let path_match = command_exe_within_install(image_clean, &install);
+        // DisplayName이 간접 문자열(@파일,-id)이면 이름 근거로 쓰지 않는다.
+        let display_for_match = if display_name.trim().starts_with('@') {
+            ""
+        } else {
+            display_name.trim()
+        };
+        let target = service_target_path(&image_raw, &service_dll);
+        let path_match = match (&target, &install) {
+            (Some(target), Some(dir)) => {
+                path_is_within(target, dir)
+                    && !path_is_within(target, &windows_root())
+            }
+            _ => false,
+        };
         let name_match = !name_generic
-            && (name_boundary_match(&display_name, &name_norm)
+            && (name_boundary_match(display_for_match, &name_norm)
                 || name_boundary_match(&service_name, &name_norm)
-                || consecutive_significant_token_match(&display_name, &query.name)
+                || consecutive_significant_token_match(display_for_match, &query.name)
                 || consecutive_significant_token_match(&service_name, &query.name));
         if !path_match && !name_match {
             continue;
         }
-        if !path_match && exe_lower.contains(r"\windows\") {
+        // Windows 폴더 대상은 이름이 일치해도 시스템 서비스로 본다.
+        if let Some(target) = &target {
+            if path_is_within(target, &windows_root()) {
+                continue;
+            }
+        }
+        // 대상을 읽을 수 있고 설치 폴더 밖이면 약한 근거 후보 제외.
+        if !path_match
+            && target_readable_outside_install(target.as_deref(), install.as_deref())
+        {
             continue;
         }
         push_leftover(
@@ -8467,19 +12752,20 @@ fn scan_services(query: &LeftoverQuery) -> Vec<Leftover> {
             &mut seen,
             Leftover {
                 kind: "service".into(),
-                label: if display_name.trim().is_empty() {
+                label: if display_for_match.is_empty() {
                     service_name.clone()
                 } else {
-                    display_name.trim().to_string()
+                    display_for_match.to_string()
                 },
                 size_kb: None,
                 path: service_name,
-                confidence: if path_match { "high" } else { "medium" }.into(),
+                confidence: if path_match { "high" } else { "low" }.into(),
                 reason: if path_match {
                     "설치 폴더를 가리키는 Windows 서비스가 남아 있어요".into()
                 } else {
-                    "이름이 일치하는 Windows 서비스가 남아 있어요".into()
+                    "이름이 일치하는 Windows 서비스가 남아 있어요 (대상 확인 불가)".into()
                 },
+                ..Default::default()
             },
         );
     }
@@ -8492,19 +12778,26 @@ fn scan_services(_query: &LeftoverQuery) -> Vec<Leftover> {
 }
 
 /// 예약 작업 검사 (schtasks CSV 출력 파싱).
+/// 이름만 일치하고 실행 대상을 읽을 수 있는데 설치 폴더 밖이면
+/// 제외하고, 못 읽으면 low 표시 전용으로 올린다.
 #[cfg(windows)]
 fn scan_tasks(query: &LeftoverQuery) -> Vec<Leftover> {
     let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let install = expand_env(query.install_location.trim().trim_matches('"'));
+    let mut seen = HashMap::new();
+    let install = install_dir_for_matching(query);
     let name_norm = normalize(&query.name);
     let name_generic = is_generic_name(&query.name);
 
-    let Ok((_, text)) = run_hidden("schtasks.exe", &["/query", "/fo", "CSV", "/v"]) else {
-        return out;
+    let text = match run_hidden("schtasks.exe", &["/query", "/fo", "CSV", "/v"]) {
+        Ok((true, text)) => text,
+        Ok((false, _)) | Err(_) => {
+            note_scan_warning("예약 작업 검사를 하지 못했어요.");
+            return out;
+        }
     };
     let mut lines = text.lines();
     let Some(header_line) = lines.next() else {
+        note_scan_warning("예약 작업 검사 결과를 해석하지 못했어요.");
         return out;
     };
     let headers = parse_csv_line(header_line);
@@ -8514,6 +12807,7 @@ fn scan_tasks(query: &LeftoverQuery) -> Vec<Leftover> {
             .position(|h| names.iter().any(|n| h.trim().eq_ignore_ascii_case(n)))
     };
     let Some(name_col) = find_col(&["TaskName", "작업 이름"]) else {
+        note_scan_warning("예약 작업 검사 결과를 해석하지 못했어요.");
         return out;
     };
     let run_col = find_col(&["Task To Run", "실행할 작업"]);
@@ -8533,19 +12827,39 @@ fn scan_tasks(query: &LeftoverQuery) -> Vec<Leftover> {
         {
             continue;
         }
-        // 실행할 작업 문자열 전체가 아니라 실행 파일 경로만 대조한다.
+        // 실행할 작업 문자열 전체가 아니라 실행 대상 경로만 대조한다.
         // 인자에 설치 경로가 언급된 것만으로는 high로 올리지 않는다.
         let run_command = run_col
             .and_then(|c| fields.get(c))
             .cloned()
             .unwrap_or_default();
-        let path_match = command_exe_within_install(&run_command, &install);
+        let target = command_target_path(&run_command);
+        let path_match = match (&target, &install) {
+            (Some(target), Some(dir)) => {
+                path_is_within(target, dir)
+                    && !path_is_within(target, &windows_root())
+            }
+            _ => false,
+        };
         let name_match = !name_generic && name_boundary_match(&task_name, &name_norm);
         if !path_match && !name_match {
             continue;
         }
-        // Microsoft 기본 작업은 설치 폴더를 가리킬 때만 포함한다.
-        if !path_match && task_name.to_lowercase().starts_with(r"\microsoft\") {
+        // \Microsoft\ 작업은 삭제 검증에서 거부되므로 올리지 않는다.
+        if task_name.to_lowercase().starts_with(r"\microsoft\")
+            || task_name.eq_ignore_ascii_case(r"\Microsoft")
+        {
+            continue;
+        }
+        if let Some(target) = &target {
+            if path_is_within(target, &windows_root()) && !path_match {
+                continue;
+            }
+        }
+        // 대상을 읽을 수 있고 설치 폴더 밖이면 약한 근거 후보 제외.
+        if !path_match
+            && target_readable_outside_install(target.as_deref(), install.as_deref())
+        {
             continue;
         }
         push_leftover(
@@ -8560,8 +12874,9 @@ fn scan_tasks(query: &LeftoverQuery) -> Vec<Leftover> {
                     .to_string(),
                 size_kb: None,
                 path: task_name,
-                confidence: if path_match { "high" } else { "medium" }.into(),
+                confidence: if path_match { "high" } else { "low" }.into(),
                 reason: "예약 작업이 남아 있어요".into(),
+                ..Default::default()
             },
         );
     }
@@ -8573,21 +12888,28 @@ fn scan_tasks(_query: &LeftoverQuery) -> Vec<Leftover> {
     Vec::new()
 }
 
-/// 방화벽 규칙 검사 (netsh 출력 파싱, Program 경로가 설치 폴더 포함).
+/// 방화벽 규칙 검사 (netsh 출력 파싱).
+/// 이름으로 삭제하면 동명 규칙이 전부 지워지므로, 같은 이름의 규칙이
+/// 전부 설치 폴더 프로그램을 가리킬 때만 후보로 올린다.
 #[cfg(windows)]
 fn scan_firewall(query: &LeftoverQuery) -> Vec<Leftover> {
     let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let install = expand_env(query.install_location.trim().trim_matches('"'));
-    if install.trim().chars().count() < 6 {
-        return out;
-    }
-    let Ok((_, text)) = run_hidden(
-        "netsh.exe",
-        &["advfirewall", "firewall", "show", "rule", "name=all"],
-    ) else {
+    let mut seen = HashMap::new();
+    let Some(install) = install_dir_for_matching(query) else {
         return out;
     };
+    let text = match run_hidden(
+        "netsh.exe",
+        &["advfirewall", "firewall", "show", "rule", "name=all"],
+    ) {
+        Ok((true, text)) => text,
+        Ok((false, _)) | Err(_) => {
+            note_scan_warning("방화벽 규칙 검사를 하지 못했어요.");
+            return out;
+        }
+    };
+    // 규칙 이름 -> 프로그램 경로 목록 (동명 규칙 전부 수집)
+    let mut rules: Vec<(String, Vec<String>)> = Vec::new();
     let mut current_rule = String::new();
     for line in text.lines() {
         let line = line.trim();
@@ -8595,30 +12917,58 @@ fn scan_firewall(query: &LeftoverQuery) -> Vec<Leftover> {
         if lower.starts_with("rule name:") || line.starts_with("규칙 이름:") {
             if let Some((_, value)) = line.split_once(':') {
                 current_rule = value.trim().to_string();
+                if !current_rule.is_empty()
+                    && !rules.iter().any(|(name, _)| name == &current_rule)
+                {
+                    rules.push((current_rule.clone(), Vec::new()));
+                }
             }
         } else if (lower.starts_with("program:") || line.starts_with("프로그램:"))
             && !current_rule.is_empty()
         {
-            if current_rule.contains('"') {
-                continue;
-            }
             if let Some((_, value)) = line.split_once(':') {
-                if command_exe_within_install(value.trim(), &install) {
-                    push_leftover(
-                        &mut out,
-                        &mut seen,
-                        Leftover {
-                            kind: "firewall".into(),
-                            label: current_rule.clone(),
-                            size_kb: None,
-                            path: current_rule.clone(),
-                            confidence: "high".into(),
-                            reason: "설치 폴더를 가리키는 방화벽 규칙이 남아 있어요".into(),
-                        },
-                    );
+                if let Some((_, programs)) =
+                    rules.iter_mut().find(|(name, _)| name == &current_rule)
+                {
+                    programs.push(value.trim().to_string());
                 }
             }
         }
+    }
+    for (rule_name, programs) in rules {
+        if rule_name.contains('"')
+            || rule_name.eq_ignore_ascii_case("all")
+            || rule_name == "*"
+            || programs.is_empty()
+        {
+            continue;
+        }
+        // 동명 규칙 전부가 설치 폴더 프로그램을 가리켜야 한다.
+        let all_in_install = programs.iter().all(|program| {
+            match data_target_path(program) {
+                Some(target) => {
+                    path_is_within(&target, &install)
+                        && !path_is_within(&target, &windows_root())
+                }
+                None => false,
+            }
+        });
+        if !all_in_install {
+            continue;
+        }
+        push_leftover(
+            &mut out,
+            &mut seen,
+            Leftover {
+                kind: "firewall".into(),
+                label: rule_name.clone(),
+                size_kb: None,
+                path: rule_name,
+                confidence: "high".into(),
+                reason: "설치 폴더를 가리키는 방화벽 규칙이 남아 있어요".into(),
+                ..Default::default()
+            },
+        );
     }
     out
 }
@@ -8628,47 +12978,98 @@ fn scan_firewall(_query: &LeftoverQuery) -> Vec<Leftover> {
     Vec::new()
 }
 
-/// 드라이버 패키지 검사 (pnputil /enum-drivers).
-/// 시스템 드라이버 오삭제를 막기 위해 게시자와 이름이 모두 맞을 때만 포함하고,
-/// Microsoft 공급 드라이버는 제외한다.
-#[cfg(windows)]
-fn scan_drivers(query: &LeftoverQuery) -> Vec<Leftover> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let publisher_norm = normalize(&query.publisher);
-    if publisher_norm.chars().count() < 3 || is_generic_name(&query.publisher) {
-        return out;
+/// 드라이버 공급자+원래 이름이 프로그램 게시자+이름과 모두 맞는지 검사.
+/// 검사(scan_drivers)와 삭제 시점 재검증이 같은 기준을 쓴다.
+/// Microsoft 공급 드라이버는 항상 불일치로 본다.
+fn driver_matches_program(
+    provider: &str,
+    original_name: &str,
+    publisher: &str,
+    program_name: &str,
+) -> bool {
+    let publisher_norm = normalize(publisher);
+    if alnum_count(&publisher_norm) < 2 {
+        return false;
     }
-    let name_norm = normalize(&query.name);
-    let name_generic = is_generic_name(&query.name);
-    // 법인 접미사는 단독 토큰으로 절대 매칭하지 않는다.
+    // 2자 게시자(HP/LG)는 공급자 이름과 정확히 같을 때만 아래에서 허용한다.
+    let short_publisher = alnum_count(&publisher_norm) == 2;
+    if !short_publisher && is_generic_name(publisher) {
+        return false;
+    }
     const CORPORATE_SUFFIXES: [&str; 24] = [
         "inc", "ltd", "llc", "llp", "corp", "corporation", "company", "co",
         "gmbh", "sarl", "bv", "nv", "pty", "kk", "gk", "limited", "holdings",
         "group", "technologies", "technology", "systems", "electronics",
         "international", "industries",
     ];
-    let name_tokens: Vec<String> = significant_name_tokens(&query.name)
+    let name_tokens: Vec<String> = significant_name_tokens(program_name)
         .into_iter()
         .filter(|t| !CORPORATE_SUFFIXES.contains(&t.as_str()))
         .collect();
-    let pub_tokens: Vec<String> = publisher_tokens(&query.publisher)
+    let pub_tokens: Vec<String> = publisher_tokens(publisher)
         .into_iter()
         .filter(|t| !CORPORATE_SUFFIXES.contains(&t.as_str()))
         .collect();
     if pub_tokens.is_empty() {
+        return false;
+    }
+    let provider_norm = normalize(provider);
+    if provider_norm == "microsoft" || name_boundary_match(provider, "microsoft") {
+        return false;
+    }
+    let publisher_match = if short_publisher {
+        provider_norm == publisher_norm
+    } else {
+        provider_norm == publisher_norm
+            || name_boundary_match(provider, &publisher_norm)
+            || name_token_match(provider, &pub_tokens)
+    };
+    if !publisher_match {
+        return false;
+    }
+    let stem = original_name
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(original_name)
+        .trim_end_matches(".inf")
+        .trim_end_matches(".INF");
+    let name_norm = normalize(program_name);
+    let exact_name = normalize(stem) == name_norm
+        || name_boundary_match(stem, &name_norm)
+        || (alnum_count(&name_norm) == 2 && normalize(stem) == name_norm);
+    if short_publisher {
+        return exact_name && !name_norm.is_empty();
+    }
+    (!is_generic_name(program_name) && exact_name)
+        || name_token_match(stem, &name_tokens)
+}
+
+/// 드라이버 패키지 검사 (pnputil /enum-drivers).
+/// 시스템 드라이버 오삭제를 막기 위해 게시자와 이름이 모두 맞을 때만 포함하고,
+/// Microsoft 공급 드라이버는 제외한다.
+#[cfg(windows)]
+fn scan_drivers(query: &LeftoverQuery) -> Vec<Leftover> {
+    let mut out = Vec::new();
+    let mut seen = HashMap::new();
+    if alnum_count(&normalize(&query.publisher)) < 2
+        || (alnum_count(&normalize(&query.publisher)) >= 3
+            && is_generic_name(&query.publisher))
+    {
         return out;
     }
-
-    let Ok((_, text)) = run_hidden("pnputil.exe", &["/enum-drivers"]) else {
-        return out;
+    let text = match run_hidden("pnputil.exe", &["/enum-drivers"]) {
+        Ok((true, text)) => text,
+        Ok((false, _)) | Err(_) => {
+            note_scan_warning("드라이버 패키지 검사를 하지 못했어요.");
+            return out;
+        }
     };
     // 블록 단위(빈 줄 구분)로 읽는다. pnputil 출력은 Windows 언어를 따르고
     // 인코딩도 달라질 수 있어, 라벨 대신 고정된 필드 순서
     // (게시 이름, 원래 이름, 공급자 이름, ...)로 해석한다.
     let mut fields: Vec<String> = Vec::new();
-    let mut flush = |published: &str, original: &str, provider: &str,
-                     out: &mut Vec<Leftover>, seen: &mut HashSet<String>| {
+    let flush = |published: &str, original: &str, provider: &str,
+                     out: &mut Vec<Leftover>, seen: &mut HashMap<String, usize>| {
         if published.is_empty() || original.is_empty() || provider.is_empty() {
             return;
         }
@@ -8678,26 +13079,7 @@ fn scan_drivers(query: &LeftoverQuery) -> Vec<Leftover> {
         if !is_published_driver_name(published) {
             return;
         }
-        let provider_norm = normalize(provider);
-        if provider_norm == "microsoft" || name_boundary_match(provider, "microsoft") {
-            return;
-        }
-        let publisher_match = provider_norm == publisher_norm
-            || name_boundary_match(provider, &publisher_norm)
-            || name_token_match(provider, &pub_tokens);
-        if !publisher_match {
-            return;
-        }
-        let stem = original
-            .rsplit(['\\', '/'])
-            .next()
-            .unwrap_or(original)
-            .trim_end_matches(".inf")
-            .trim_end_matches(".INF");
-        let name_match = (!name_generic
-            && (normalize(stem) == name_norm || name_boundary_match(stem, &name_norm)))
-            || name_token_match(stem, &name_tokens);
-        if !name_match {
+        if !driver_matches_program(provider, original, &query.publisher, &query.name) {
             return;
         }
         push_leftover(out, seen, Leftover {
@@ -8707,6 +13089,7 @@ fn scan_drivers(query: &LeftoverQuery) -> Vec<Leftover> {
             path: published.to_string(),
             confidence: "medium".into(),
             reason: "게시자와 이름이 모두 일치하는 드라이버 패키지가 남아 있어요".into(),
+            ..Default::default()
         });
     };
     for line in text.lines() {
@@ -8774,53 +13157,67 @@ fn force_prepare_impl(id: &str) -> Result<ForcePrepareResult, String> {
         .open_subkey(path)
         .map_err(|_| "이미 삭제됐거나 찾을 수 없는 프로그램이에요.".to_string())?;
     let get_str = |name: &str| -> String { key.get_value::<String, _>(name).unwrap_or_default() };
-    let get_u32 = |name: &str| -> Option<u32> {
-        key.get_value::<u32, _>(name).ok().or_else(|| {
-            key.get_value::<String, _>(name)
-                .ok()
-                .and_then(|s| s.trim().parse::<u32>().ok())
-        })
-    };
+    let get_u64 = |name: &str| -> Option<u64> { reg_value_to_u64(&key, name) };
     // 삭제 직전 재조회: 시스템 구성요소/삭제 불가 항목은 강제 삭제도 거부한다.
-    if get_u32("SystemComponent") == Some(1) {
+    if get_u64("SystemComponent").map(|v| v != 0).unwrap_or(false) {
         return Err(validation_error(
             "Windows 시스템 구성요소라 강제 삭제할 수 없어요.",
         ));
     }
-    if get_u32("NoRemove") == Some(1) {
-        return Err(validation_error(
-            "삭제할 수 없도록 등록된 프로그램이라 강제 삭제할 수 없어요.",
-        ));
-    }
+    // NoRemove는 강제 삭제 취지상 허용한다 (시스템 구성요소는 위에서 차단).
+    let no_remove = get_u64("NoRemove").map(|v| v != 0).unwrap_or(false);
     let name = get_str("DisplayName").trim().to_string();
     if name.is_empty() {
         return Err(validation_error("프로그램 이름을 확인하지 못했어요."));
     }
     let publisher = get_str("Publisher").trim().to_string();
     let install_location = get_str("InstallLocation").trim().to_string();
+    let uninstall_string = get_str("UninstallString");
+    let display_icon = get_str("DisplayIcon");
     drop(key);
 
     let mut killed: u32 = 0;
     let mut note = String::new();
-    let install = expand_env(install_location.trim().trim_matches('"'));
-    if !install.trim().is_empty() {
-        // 시스템 폴더를 가리키면 프로세스를 건드리지 않는다.
-        let safe = !Path::new(&install).exists() || validate_fs_delete(&install).is_ok();
+    // 프로세스 종료는 근거가 확실한 로컬 설치 폴더만 대상으로 한다:
+    // 공유 부모/UNC/상대 경로 거부, 다른 프로그램 설치 위치 포함 거부,
+    // 이름 일치 또는 실행 파일 근거 요구.
+    let query = LeftoverQuery {
+        id: Some(id.to_string()),
+        name: name.clone(),
+        publisher: publisher.clone(),
+        install_location: install_location.clone(),
+        uninstall_string,
+        display_icon,
+    };
+    if let Some(install) = sanitized_install_location(&install_location) {
+        let safe = !install_contains_other_program(&install, Some(&query))
+            && install_folder_has_evidence(&query, &install)
+            && (!install.exists()
+                || validate_fs_delete(&install.to_string_lossy()).is_ok());
         if safe {
-            killed = kill_processes_under(&[PathBuf::from(&install)]);
+            killed = kill_processes_under(&[install]);
             if killed > 0 {
                 note = format!("실행 중인 프로세스 {killed}개를 종료했어요. ");
             }
         } else {
-            note = "설치 위치가 보호된 폴더라 프로세스를 종료하지 않았어요. ".into();
+            note = "설치 위치 근거가 확실하지 않아 프로세스를 종료하지 않았어요. ".into();
         }
+    } else if !install_location.trim().is_empty() {
+        note = "설치 위치를 확인할 수 없어 프로세스를 종료하지 않았어요. ".into();
     }
     Ok(ForcePrepareResult {
         name,
         publisher,
         install_location,
         killed_processes: killed,
-        message: format!("{note}제거 프로그램 없이 강제 삭제를 진행해요."),
+        message: format!(
+            "{note}{}제거 프로그램 없이 강제 삭제를 진행해요.",
+            if no_remove {
+                "삭제 불가(NoRemove)로 표시된 프로그램이지만 "
+            } else {
+                ""
+            }
+        ),
     })
 }
 
@@ -8870,17 +13267,58 @@ fn store_app_protected(name: &str) -> bool {
         || n.contains("shellExperienceHost".to_lowercase().as_str())
 }
 
+/// 경고 문구가 섞인 출력에서 첫 번째로 해석되는 JSON 값을 찾는다.
+/// 경고 문구 속 대괄호("[경고] ...")를 JSON 시작으로 오인하지 않게
+/// 후보 위치마다 한 값만 파싱해 보고, 기대한 키가 있는 값만 인정한다.
+#[allow(dead_code)]
+fn parse_first_json_value(
+    text: &str,
+    required_key: Option<&str>,
+) -> Option<serde_json::Value> {
+    for (index, _) in text.match_indices(['[', '{']) {
+        let mut stream =
+            serde_json::Deserializer::from_str(&text[index..])
+                .into_iter::<serde_json::Value>();
+        if let Some(Ok(value)) = stream.next() {
+            let shape_ok = match &value {
+                serde_json::Value::Array(items) => {
+                    required_key.is_none()
+                        || items.iter().all(|item| {
+                            item.get(required_key.unwrap()).is_some()
+                        })
+                }
+                serde_json::Value::Object(_) => required_key
+                    .map(|key| value.get(key).is_some())
+                    .unwrap_or(true),
+                _ => false,
+            };
+            if shape_ok {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
 #[cfg(windows)]
 fn list_store_apps_impl() -> Result<Vec<StoreApp>, String> {
-    let script = "Get-AppxPackage | Where-Object { -not $_.IsFramework -and -not $_.IsResourcePackage } | Select-Object Name, @{Name='Version';Expression={[string]$_.Version}}, Publisher, PackageFullName, NonRemovable | ConvertTo-Json -Depth 3";
+    // 0건이어도 []가 나오게 배열로 감싼다. 삭제 판정에 쓰는 필드를
+    // 목록에서도 함께 받아 removable 판정을 삭제 쪽과 일치시킨다.
+    let script = "$items = @(Get-AppxPackage | Select-Object Name, @{Name='Version';Expression={[string]$_.Version}}, Publisher, PackageFullName, NonRemovable, IsFramework, IsResourcePackage, @{Name='SignatureKind';Expression={[string]$_.SignatureKind}}, @{Name='InstallLocation';Expression={[string]$_.InstallLocation}}); ConvertTo-Json -InputObject $items -Depth 3";
     let (ok, text) = run_powershell(script, false)?;
-    if !ok && text.trim().is_empty() {
-        return Err("스토어 앱 목록을 불러오지 못했어요.".into());
+    if !ok {
+        let detail: String = text.trim().chars().take(300).collect();
+        return Err(if detail.is_empty() {
+            "스토어 앱 목록을 불러오지 못했어요.".into()
+        } else {
+            format!("스토어 앱 목록을 불러오지 못했어요: {detail}")
+        });
     }
-    // 경고 문구가 섞여 있을 수 있어 JSON 시작 위치부터 읽는다.
-    let start = text.find(['[', '{']).ok_or_else(|| "스토어 앱 목록을 해석하지 못했어요.".to_string())?;
-    let value: serde_json::Value = serde_json::from_str(&text[start..])
-        .map_err(|e| format!("스토어 앱 목록 해석 실패: {e}"))?;
+    if text.trim().is_empty() {
+        return Ok(Vec::new()); // 0건은 오류가 아니다.
+    }
+    let value = parse_first_json_value(&text, Some("Name"))
+        .ok_or_else(|| "스토어 앱 목록을 해석하지 못했어요.".to_string())?;
     let items: Vec<serde_json::Value> = match value {
         serde_json::Value::Array(a) => a,
         other => vec![other],
@@ -8898,22 +13336,41 @@ fn list_store_apps_impl() -> Result<Vec<StoreApp>, String> {
             if name.is_empty() {
                 return None;
             }
-            let non_removable = v
-                .get("NonRemovable")
-                .and_then(|x| x.as_bool())
-                .unwrap_or(false);
-            let protected = store_app_protected(&name);
+            // 판정 필드가 없으면 삭제 쪽과 같이 fail-closed로 본다.
+            let flag = |key: &str| v.get(key).and_then(|x| x.as_bool());
+            let non_removable = flag("NonRemovable").unwrap_or(true);
+            let is_framework = flag("IsFramework").unwrap_or(true);
+            let is_resource = flag("IsResourcePackage").unwrap_or(true);
+            let signature_kind = get(v, "SignatureKind");
+            let install_location = get(v, "InstallLocation").to_lowercase();
+            // 프레임워크/리소스 패키지는 예전처럼 목록에 올리지 않는다
+            // (삭제 쪽 거부와 일치). 필드가 없을 때만 fail-closed로 남긴다.
+            if flag("IsFramework") == Some(true)
+                || flag("IsResourcePackage") == Some(true)
+            {
+                return None;
+            }
+            let protected = store_app_protected(&name)
+                || signature_kind.eq_ignore_ascii_case("System")
+                || install_location.contains(r"\windows\systemapps\");
             Some(StoreApp {
                 version: get(v, "Version"),
                 publisher: get(v, "Publisher"),
                 package_full_name: get(v, "PackageFullName"),
-                removable: !non_removable && !protected,
-                warning: protected,
+                removable: !non_removable
+                    && !is_framework
+                    && !is_resource
+                    && !protected,
+                warning: protected || is_framework || is_resource,
                 name,
             })
         })
         .collect();
     apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    apps.dedup_by(|a, b| {
+        !a.package_full_name.is_empty()
+            && a.package_full_name.eq_ignore_ascii_case(&b.package_full_name)
+    });
     Ok(apps)
 }
 
@@ -8948,26 +13405,47 @@ fn remove_store_app_impl(package_full_name: &str) -> Result<String, String> {
     // 삭제 직전 재조회: 목록을 본 뒤 상태가 바뀌었을 수 있으므로
     // 프레임워크/리소스/NonRemovable/시스템 패키지는 여기서 거부한다.
     let query_script = format!(
-        "$p = Get-AppxPackage | Where-Object {{ $_.PackageFullName -eq '{}' }} | Select-Object -First 1;          if ($null -eq $p) {{ Write-Output 'NOT_FOUND' }} else {{          [pscustomobject]@{{ Name = $p.Name; IsFramework = [bool]$p.IsFramework;          IsResourcePackage = [bool]$p.IsResourcePackage; NonRemovable = [bool]$p.NonRemovable;          SignatureKind = [string]$p.SignatureKind; InstallLocation = [string]$p.InstallLocation }}          | ConvertTo-Json -Depth 3 }}",
+        "$p = Get-AppxPackage | Where-Object {{ $_.PackageFullName -eq '{}' }} | Select-Object -First 1;          if ($null -eq $p) {{ Write-Output 'NOT_FOUND' }} else {{          [pscustomobject]@{{ Name = $p.Name; PackageFullName = $p.PackageFullName; IsFramework = [bool]$p.IsFramework;          IsResourcePackage = [bool]$p.IsResourcePackage; NonRemovable = [bool]$p.NonRemovable;          SignatureKind = [string]$p.SignatureKind; InstallLocation = [string]$p.InstallLocation }}          | ConvertTo-Json -Depth 3 }}",
         ps_escape(pkg)
     );
     let (query_ok, query_text) = run_powershell(&query_script, false)?;
-    if query_text.contains("NOT_FOUND") {
+    if query_text.lines().any(|line| line.trim() == "NOT_FOUND") {
         return Err("이미 삭제됐거나 찾을 수 없는 스토어 앱이에요.".into());
     }
-    let json_start = query_text.find('{').ok_or_else(|| {
-        if query_ok {
+    if !query_ok {
+        return Err(format!(
+            "스토어 앱 상태 확인 실패: {}",
+            query_text.trim().chars().take(300).collect::<String>()
+        ));
+    }
+    let info = parse_first_json_value(&query_text, Some("PackageFullName"))
+        .ok_or_else(|| {
             "스토어 앱 상태를 확인하지 못해 삭제를 중단했어요.".to_string()
-        } else {
-            format!(
-                "스토어 앱 상태 확인 실패: {}",
-                query_text.trim().chars().take(300).collect::<String>()
-            )
+        })?;
+    // 판정 필드가 하나라도 없으면 fail-closed로 중단한다.
+    for key in [
+        "Name",
+        "PackageFullName",
+        "IsFramework",
+        "IsResourcePackage",
+        "NonRemovable",
+        "SignatureKind",
+        "InstallLocation",
+    ] {
+        if info.get(key).is_none() {
+            return Err(
+                "스토어 앱 상태를 확인하지 못해 삭제를 중단했어요.".into(),
+            );
         }
-    })?;
-    let info: serde_json::Value = serde_json::from_str(&query_text[json_start..])
-        .map_err(|e| format!("스토어 앱 상태 해석 실패: {e}"))?;
-    let flag = |key: &str| info.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
+    }
+    let returned_full_name = info
+        .get("PackageFullName")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    if !returned_full_name.eq_ignore_ascii_case(pkg) {
+        return Err("스토어 앱 상태가 요청과 달라 삭제를 중단했어요.".into());
+    }
+    let flag = |key: &str| info.get(key).and_then(|v| v.as_bool()).unwrap_or(true);
     let real_name = info.get("Name").and_then(|v| v.as_str()).unwrap_or_default();
     let signature_kind = info
         .get("SignatureKind")
@@ -9032,17 +13510,37 @@ struct MonitorRecord {
     /// 설치 위치 (옛 기록에는 없음)
     #[serde(default)]
     install_location: String,
+    #[serde(default)]
     installer_file: String,
+    #[serde(default)]
     paths: Vec<String>,
+    #[serde(default)]
     registry_keys: Vec<String>,
+    #[serde(default)]
     startup_values: Vec<String>,
+    #[serde(default)]
     timestamp: u64,
 }
 
 fn read_monitors(app: &AppHandle) -> Result<Vec<MonitorRecord>, String> {
     let file = app_data_file(app, "monitors.json")?;
     match read_json_file_or_quarantine::<Vec<MonitorRecord>>(&file) {
-        Ok(Some(records)) => Ok(records),
+        Ok(Some(mut records)) => {
+            records.retain(|r| {
+                !r.program_name.trim().is_empty()
+                    && r.program_name.chars().count() <= 512
+                    && r.program_id.chars().count() <= 4096
+                    && r.paths.len() <= 500
+                    && r.registry_keys.len() <= 500
+                    && r.startup_values.len() <= 500
+                    && r.paths.iter().all(|p| p.chars().count() <= 4096)
+            });
+            if records.len() > 500 {
+                let excess = records.len() - 500;
+                records.drain(0..excess);
+            }
+            Ok(records)
+        }
         Ok(None) => Ok(Vec::new()),
         Err(e) => Err(format!("모니터링 기록 읽기 실패: {e}")),
     }
@@ -9050,6 +13548,11 @@ fn read_monitors(app: &AppHandle) -> Result<Vec<MonitorRecord>, String> {
 
 fn write_monitors(app: &AppHandle, records: &[MonitorRecord]) -> Result<(), String> {
     let file = app_data_file(app, "monitors.json")?;
+    let records = if records.len() > 500 {
+        &records[records.len() - 500..]
+    } else {
+        records
+    };
     let text =
         serde_json::to_string_pretty(records).map_err(|e| format!("모니터링 기록 저장 실패: {e}"))?;
     atomic_write(&file, text.as_bytes()).map_err(|e| format!("모니터링 기록 저장 실패: {e}"))
@@ -9068,15 +13571,35 @@ async fn list_monitors(app: AppHandle) -> Result<Vec<MonitorRecord>, String> {
 }
 
 #[tauri::command]
-async fn delete_monitor(app: AppHandle, program_name: String) -> Result<(), String> {
-    if program_name.chars().count() > 512 {
+async fn delete_monitor(
+    app: AppHandle,
+    program_name: String,
+    program_id: Option<String>,
+) -> Result<(), String> {
+    if program_name.chars().count() > 512
+        || program_id
+            .as_deref()
+            .map(|id| id.chars().count() > 1024)
+            .unwrap_or(false)
+    {
         return Err("잘못된 프로그램 이름이에요.".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = records_lock();
         let target = normalize(&program_name);
+        let target_id = program_id
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
         let mut records = read_monitors(&app)?;
-        records.retain(|r| normalize(&r.program_name) != target);
+        records.retain(|r| {
+            if !target_id.is_empty() && !r.program_id.trim().is_empty() {
+                r.program_id.trim().to_lowercase() != target_id
+            } else {
+                normalize(&r.program_name) != target
+            }
+        });
         write_monitors(&app, &records)
     })
     .await
@@ -9090,13 +13613,14 @@ fn monitor_leftovers(query: &LeftoverQuery, monitors: &[MonitorRecord]) -> Vec<L
     use winreg::RegKey;
 
     let mut out = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = HashMap::new();
     let query_norm = normalize(&query.name);
     if query_norm.is_empty() {
         return out;
     }
     let query_id = query.id.as_deref().unwrap_or_default().trim().to_lowercase();
     let query_install = expand_env(query.install_location.trim().trim_matches('"'));
+    let query_install_path = install_dir_for_matching(query);
     for record in monitors {
         // 이름 완전 일치(정규화)가 필수이고, 부분 문자열로는 합치지 않는다.
         if normalize(&record.program_name) != query_norm {
@@ -9133,11 +13657,27 @@ fn monitor_leftovers(query: &LeftoverQuery, monitors: &[MonitorRecord]) -> Vec<L
         if has_record_evidence && has_query_evidence && !id_match && !install_match {
             continue;
         }
+        // 기록 id와 질의 id가 둘 다 있는데 다르면 신뢰도를 low로 제한한다.
+        let id_mismatch = !query_id.is_empty()
+            && !record.program_id.trim().is_empty()
+            && record.program_id.trim().to_lowercase() != query_id
+            && !id_match;
         for path in &record.paths {
             let p = PathBuf::from(path);
             if !p.exists() {
                 continue;
             }
+            // InstallLocation과 겹치는 폴더만 high다. 설치 폴더의 상위
+            // (게시자) 폴더나 겹치지 않는 경로는 low 표시 전용이다.
+            let overlaps_install = query_install_path
+                .as_ref()
+                .map(|install| path_is_within(&p, install))
+                .unwrap_or(false);
+            let confidence = if overlaps_install && !id_mismatch {
+                "high"
+            } else {
+                "low"
+            };
             push_leftover(
                 &mut out,
                 &mut seen,
@@ -9149,8 +13689,9 @@ fn monitor_leftovers(query: &LeftoverQuery, monitors: &[MonitorRecord]) -> Vec<L
                         .unwrap_or_else(|| path.clone()),
                     size_kb: leftover_size_kb(&p),
                     path: path.clone(),
-                    confidence: "high".into(),
+                    confidence: confidence.into(),
                     reason: "설치 모니터링에 기록된 항목이에요".into(),
+                    ..Default::default()
                 },
             );
         }
@@ -9170,9 +13711,15 @@ fn monitor_leftovers(query: &LeftoverQuery, monitors: &[MonitorRecord]) -> Vec<L
                             label: path.rsplit('\\').next().unwrap_or(path).to_string(),
                             size_kb: None,
                             path: key.clone(),
-                            confidence: "high".into(),
+                            confidence: if id_match || install_match {
+                                "high"
+                            } else {
+                                "low"
+                            }
+                            .into(),
                             reason: "설치 모니터링에 기록된 레지스트리 키예요".into(),
-                        },
+                    ..Default::default()
+                },
                     );
                 }
             }
@@ -9186,8 +13733,14 @@ fn monitor_leftovers(query: &LeftoverQuery, monitors: &[MonitorRecord]) -> Vec<L
                     label: value.rsplit("::").next().unwrap_or(value).to_string(),
                     size_kb: None,
                     path: value.clone(),
-                    confidence: "high".into(),
+                    confidence: if id_match || install_match {
+                        "high"
+                    } else {
+                        "low"
+                    }
+                    .into(),
                     reason: "설치 모니터링에 기록된 시작 프로그램이에요".into(),
+                    ..Default::default()
                 },
             );
         }
@@ -9206,6 +13759,45 @@ struct InstallSnapshot {
     folders: HashMap<String, String>, // 소문자 경로 -> 원본 경로
     uninstall: HashMap<String, String>, // "HKLM|경로" -> DisplayName
     run_values: HashSet<String>,      // "HKCU|키::값이름"
+}
+
+/// 새로 생긴 폴더 중 기록할 것만 고른다. 1단계 폴더 아래에 새 2단계
+/// 폴더가 함께 생겼으면 1단계는 게시자/공유 부모로 보고 제외하고,
+/// 1단계만 새로 생긴 경우(직접 설치)는 기록한다.
+#[cfg(windows)]
+fn select_new_monitor_folders(
+    before: &InstallSnapshot,
+    after: &InstallSnapshot,
+) -> Vec<String> {
+    let mut new_folders: Vec<String> = after
+        .folders
+        .iter()
+        .filter(|(lower, _)| !before.folders.contains_key(*lower))
+        .map(|(_, original)| original.clone())
+        .collect();
+    new_folders.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+    let lowers: Vec<String> = new_folders.iter().map(|p| p.to_lowercase()).collect();
+    let mut paths: Vec<String> = Vec::new();
+    for (index, folder) in new_folders.iter().enumerate() {
+        let lower = &lowers[index];
+        // 새 자식 폴더가 있는 부모는 게시자/공유 폴더로 본다.
+        let has_new_child = lowers
+            .iter()
+            .any(|other| other.starts_with(&format!("{lower}\\")));
+        if has_new_child {
+            continue;
+        }
+        if paths.iter().any(|kept: &String| {
+            lower.starts_with(&format!("{}\\", kept.to_lowercase()))
+        }) {
+            continue;
+        }
+        paths.push(folder.clone());
+        if paths.len() >= 200 {
+            break;
+        }
+    }
+    paths
 }
 
 #[cfg(windows)]
@@ -9232,8 +13824,12 @@ fn take_snapshot() -> InstallSnapshot {
             if !entry.path().is_dir() {
                 continue;
             }
-            // 1단계 폴더는 발행자/공유 폴더일 수 있어 기록하지 않고,
-            // 그 아래 프로그램 폴더(2단계)만 기록한다.
+            // 1단계 폴더도 후보에 포함한다 (Program Files\<프로그램> 직접
+            // 설치). 게시자 부모인 경우는 새 폴더 선택 단계에서 거른다.
+            folders.insert(
+                entry.path().to_string_lossy().to_lowercase(),
+                entry.path().to_string_lossy().to_string(),
+            );
             if let Ok(sub_entries) = std::fs::read_dir(entry.path()) {
                 for sub in sub_entries.filter_map(|e| e.ok()) {
                     if sub.path().is_dir() {
@@ -9274,6 +13870,7 @@ fn take_snapshot() -> InstallSnapshot {
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
         r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
         r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run",
+        r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce",
     ];
     for (hive_name, hive) in [
         ("HKLM", RegKey::predef(HKEY_LOCAL_MACHINE)),
@@ -9326,30 +13923,77 @@ fn monitor_install_impl(app: AppHandle) -> Result<Option<MonitorRecord>, String>
     // 설치 프로그램 실행 후 종료 대기 (창 표시, 권한 필요 시 상승).
     // 종료 코드를 확인하고, 새 Uninstall 키가 나타나는지 폴링해 판정한다.
     let run_installer = |path: &Path| -> Result<Option<i32>, String> {
-        let status = if ext == "msi" {
+        // 타임아웃(60분)을 두고 실행한다. 승격 실행도 같은 상한을 쓴다.
+        let spawned = if ext == "msi" {
             std::process::Command::new(system32_exe("msiexec.exe"))
                 .arg("/i")
                 .arg(path)
-                .status()
+                .spawn()
         } else {
-            std::process::Command::new(path).status()
+            std::process::Command::new(path).spawn()
+        };
+        let status = match spawned {
+            Ok(mut child) => {
+                let deadline = std::time::Instant::now()
+                    + std::time::Duration::from_secs(3600);
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(status)) => break Ok(status),
+                        Ok(None) => {
+                            if std::time::Instant::now() >= deadline {
+                                kill_process_tree(child.id());
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                return Err(
+                                    "설치 프로그램이 60분 안에 끝나지 않아 중단했어요.                                      분리 실행된 설치 프로그램이 남아 있을 수 있으니 확인해주세요."
+                                        .into(),
+                                );
+                            }
+                            std::thread::sleep(
+                                std::time::Duration::from_millis(200),
+                            );
+                        }
+                        Err(e) => break Err(e),
+                    }
+                }
+            }
+            Err(e) => Err(e),
         };
         match status {
             Ok(status) => Ok(status.code()),
             Err(e) if e.raw_os_error() == Some(740) => {
-                let script = if ext == "msi" {
-                    format!(
-                        "$p = Start-Process -FilePath '{}' -ArgumentList '/i','\"{}\"' -Verb RunAs -Wait -PassThru; Write-Output \"EXIT:$($p.ExitCode)\"",
-                        ps_escape(&system32_exe("msiexec.exe").to_string_lossy()),
-                        ps_escape(&path.to_string_lossy())
+                // 경로는 환경변수로 넘기고 UAC 취소를 다른 오류와 구분한다.
+                let (script, elev_exe) = if ext == "msi" {
+                    (
+                        format!(
+                            "try {{ $p = Start-Process -FilePath $env:DOHWA_ELEV_EXE -ArgumentList '/i',('\"' + $env:DOHWA_ELEV_ARGS + '\"') -Verb RunAs -Wait -PassThru; Write-Output \"EXIT:$($p.ExitCode)\" }} {}",
+                            PS_ELEVATION_CATCH
+                        ),
+                        system32_exe("msiexec.exe").to_string_lossy().to_string(),
                     )
                 } else {
-                    format!(
-                        "$p = Start-Process -FilePath '{}' -Verb RunAs -Wait -PassThru; Write-Output \"EXIT:$($p.ExitCode)\"",
-                        ps_escape(&path.to_string_lossy())
+                    (
+                        format!(
+                            "try {{ $p = Start-Process -FilePath $env:DOHWA_ELEV_EXE -Verb RunAs -Wait -PassThru; Write-Output \"EXIT:$($p.ExitCode)\" }} {}",
+                            PS_ELEVATION_CATCH
+                        ),
+                        path.to_string_lossy().to_string(),
                     )
                 };
-                let (_ok, text) = run_powershell_with_timeout(&script, false, 3600)?;
+                let (_ok, _code, text, _stderr) = run_powershell_timeout_code(
+                    &script,
+                    3600,
+                    &[
+                        ("DOHWA_ELEV_EXE", &elev_exe),
+                        ("DOHWA_ELEV_ARGS", &path.to_string_lossy()),
+                    ],
+                )?;
+                if is_uac_cancelled(&text) {
+                    return Err("관리자 권한 승인이 취소돼 설치를 실행하지 않았어요.".into());
+                }
+                if let Some(message) = elevation_failure_message(&text) {
+                    return Err(format!("설치 프로그램 승격 실행 실패: {message}"));
+                }
                 let code = text.lines().find_map(|line| {
                     line.trim()
                         .strip_prefix("EXIT:")
@@ -9381,28 +14025,7 @@ fn monitor_install_impl(app: AppHandle) -> Result<Option<MonitorRecord>, String>
         .keys()
         .any(|id| !before.uninstall.contains_key(id));
 
-    // 새로 생긴 폴더 중 가장 얕은 것만 남긴다 (부모가 있으면 자식은 제외).
-    let mut new_folders: Vec<String> = after
-        .folders
-        .iter()
-        .filter(|(lower, _)| !before.folders.contains_key(*lower))
-        .map(|(_, original)| original.clone())
-        .collect();
-    new_folders.sort_by_key(|p| p.len());
-    let mut paths: Vec<String> = Vec::new();
-    for folder in new_folders {
-        let lower = folder.to_lowercase();
-        if paths
-            .iter()
-            .any(|kept| lower.starts_with(&format!("{}\\", kept.to_lowercase())))
-        {
-            continue;
-        }
-        paths.push(folder);
-        if paths.len() >= 200 {
-            break;
-        }
-    }
+    let paths = select_new_monitor_folders(&before, &after);
 
     // 종료 코드가 실패인데 새 키/폴더/시작 항목도 없으면 설치 실패로 보고
     // 기록을 남기지 않는다. 변경이 있으면 기록은 남긴다.
@@ -9417,14 +14040,19 @@ fn monitor_install_impl(app: AppHandle) -> Result<Option<MonitorRecord>, String>
         ));
     }
 
+    // HashMap 순회 순서에 기대지 않게 정렬해 결정적으로 고른다.
+    let mut new_keys: Vec<(&String, &String)> = after
+        .uninstall
+        .iter()
+        .filter(|(id, _)| !before.uninstall.contains_key(*id))
+        .collect();
+    new_keys.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
     let mut registry_keys: Vec<String> = Vec::new();
     let mut program_name = String::new();
-    for (id, display) in &after.uninstall {
-        if !before.uninstall.contains_key(id) {
-            registry_keys.push(id.clone());
-            if program_name.is_empty() && !display.trim().is_empty() {
-                program_name = display.trim().to_string();
-            }
+    for (id, display) in new_keys {
+        registry_keys.push(id.clone());
+        if program_name.is_empty() && !display.trim().is_empty() {
+            program_name = display.trim().to_string();
         }
     }
     if program_name.is_empty() {
@@ -9433,18 +14061,30 @@ fn monitor_install_impl(app: AppHandle) -> Result<Option<MonitorRecord>, String>
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "알 수 없는 프로그램".into());
     }
-    let startup_values: Vec<String> = after
+    // 기록 시점에 실제로 존재하는 시작 값/폴더만 남긴다.
+    let mut startup_values: Vec<String> = after
         .run_values
         .difference(&before.run_values)
+        .filter(|value| after.run_values.contains(*value))
         .cloned()
+        .collect();
+    startup_values.sort();
+    let paths: Vec<String> = paths
+        .into_iter()
+        .filter(|path| Path::new(path).exists())
         .collect();
 
     // 새 Uninstall 키로 실제 프로그램 id/설치 위치를 대조해 기록한다.
-    let matched_program = list_programs_light().into_iter().find(|program| {
-        registry_keys
-            .iter()
-            .any(|id| id.eq_ignore_ascii_case(&program.id))
-    });
+    let mut candidates: Vec<Program> = list_programs_light()
+        .into_iter()
+        .filter(|program| {
+            registry_keys
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(&program.id))
+        })
+        .collect();
+    candidates.sort_by(|a, b| a.id.to_lowercase().cmp(&b.id.to_lowercase()));
+    let matched_program = candidates.into_iter().next();
     if program_name == installer_path
         .file_stem()
         .map(|n| n.to_string_lossy().to_string())
@@ -9475,7 +14115,16 @@ fn monitor_install_impl(app: AppHandle) -> Result<Option<MonitorRecord>, String>
     {
         let _guard = records_lock();
         let mut records = read_monitors(&app)?;
-        records.retain(|r| normalize(&r.program_name) != normalize(&program_name));
+        // 기록 키는 program_id가 우선이다 (이름이 같은 다른 프로그램 보호).
+        records.retain(|r| {
+            if !record.program_id.trim().is_empty()
+                && !r.program_id.trim().is_empty()
+            {
+                !r.program_id.eq_ignore_ascii_case(&record.program_id)
+            } else {
+                normalize(&r.program_name) != normalize(&program_name)
+            }
+        });
         records.push(record.clone());
         write_monitors(&app, &records)?;
     }
@@ -9503,6 +14152,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 static INSTALL_WATCH_ON: AtomicBool = AtomicBool::new(false);
 static INSTALL_WATCH_GEN: AtomicU64 = AtomicU64::new(0);
+/// 토글 전환(기준점 캡처 포함)을 직렬화한다.
+static INSTALL_WATCH_TOGGLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn format_size_kb(kb: Option<u64>) -> String {
     match kb {
@@ -9514,7 +14165,17 @@ fn format_size_kb(kb: Option<u64>) -> String {
 }
 
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
+    // XML 1.0에서 허용되지 않는 제어문자는 제거한다 (토스트 실패 방지).
+    let cleaned: String = s
+        .chars()
+        .filter(|c| {
+            matches!(c, '\t' | '\n' | '\r')
+                || (!c.is_control() && *c != '\u{fffe}' && *c != '\u{ffff}')
+        })
+        .take(500)
+        .collect();
+    cleaned
+        .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
@@ -9554,12 +14215,16 @@ fn list_programs_light() -> Vec<Program> {
     let mut seen: HashSet<String> = HashSet::new();
     for (hive, root) in UNINSTALL_ROOTS {
         for program in read_uninstall_root(hive, root) {
+            let location_key = install_location_for_matching(&program.install_location)
+                .map(|p| normalize_path_for_compare(&p))
+                .unwrap_or_else(|| program.install_location.trim().to_lowercase());
             let key = format!(
-                "{}|{}|{}|{}",
+                "{}|{}|{}|{}|{}",
                 program.name.to_lowercase(),
                 program.publisher.to_lowercase(),
                 program.version.to_lowercase(),
-                program.system
+                program.system,
+                location_key
             );
             if seen.insert(key) {
                 programs.push(program);
@@ -9574,17 +14239,25 @@ fn list_programs_light() -> Vec<Program> {
     Vec::new()
 }
 
+/// 감시용 프로그램 동일성 키. 버전은 넣지 않아 업데이트를 새 설치와
+/// 구분할 수 있게 한다. id가 있으면 id, 없으면 이름|게시자|설치 위치.
 fn program_watch_key(p: &Program) -> String {
+    if !p.id.trim().is_empty() {
+        return format!("id:{}", p.id.trim().to_lowercase());
+    }
+    let location_key = install_location_for_matching(&p.install_location)
+        .map(|path| normalize_path_for_compare(&path))
+        .unwrap_or_else(|| p.install_location.trim().to_lowercase());
     format!(
-        "{}|{}|{}",
-        p.name.to_lowercase(),
-        p.publisher.to_lowercase(),
-        p.version.to_lowercase()
+        "name:{}|{}|{}",
+        p.name.trim().to_lowercase(),
+        p.publisher.trim().to_lowercase(),
+        location_key
     )
 }
 
 #[cfg(windows)]
-fn notify_new_program(program: &Program) {
+fn notify_new_program(program: &Program, updated_from: Option<&str>) {
     let location = if !program.install_location.trim().is_empty() {
         program.install_location.trim().to_string()
     } else {
@@ -9611,13 +14284,35 @@ fn notify_new_program(program: &Program) {
     } else {
         "EXE (일반 설치)"
     };
-    let version = if program.version.trim().is_empty() {
-        String::new()
-    } else {
-        format!(" {}", program.version.trim())
+    let version = program.version.trim();
+    let title = match updated_from {
+        Some(old) if !old.trim().is_empty() && !version.is_empty() => format!(
+            "프로그램이 업데이트됐어요: {} {} → {}",
+            program.name,
+            old.trim(),
+            version
+        ),
+        Some(_) => format!(
+            "프로그램이 업데이트됐어요: {}{}",
+            program.name,
+            if version.is_empty() {
+                String::new()
+            } else {
+                format!(" {version}")
+            }
+        ),
+        None => format!(
+            "새 프로그램이 설치됐어요: {}{}",
+            program.name,
+            if version.is_empty() {
+                String::new()
+            } else {
+                format!(" {version}")
+            }
+        ),
     };
     show_toast(
-        &format!("새 프로그램이 설치됐어요: {}{}", program.name, version),
+        &title,
         &[
             format!("전체 용량: {} · 형태: {}", format_size_kb(size_kb), form),
             format!("설치 경로: {location}"),
@@ -9626,17 +14321,16 @@ fn notify_new_program(program: &Program) {
 }
 
 #[cfg(windows)]
-fn install_watch_thread(app: AppHandle, generation: u64) {
+fn install_watch_thread(
+    app: AppHandle,
+    generation: u64,
+    mut known: HashMap<String, String>,
+    mut snapshot: InstallSnapshot,
+) {
     let alive = || {
         INSTALL_WATCH_ON.load(Ordering::SeqCst)
             && INSTALL_WATCH_GEN.load(Ordering::SeqCst) == generation
     };
-    // 처음 켤 때 현재 목록을 기준점으로 잡는다 (알림 없음).
-    let mut known: HashSet<String> = list_programs_light()
-        .iter()
-        .map(program_watch_key)
-        .collect();
-    let mut snapshot = take_snapshot();
     let mut empty_polls: u32 = 0;
     while alive() {
         // 끄면 빨리 멈추도록 0.5초씩 나눠 잔다 (총 5초 간격 폴링).
@@ -9650,77 +14344,129 @@ fn install_watch_thread(app: AppHandle, generation: u64) {
             return;
         }
         let programs = list_programs_light();
-        let new_programs: Vec<Program> = programs
+        if !alive() {
+            return;
+        }
+        if programs.is_empty() {
+            // 읽기 실패로 본 빈 목록으로 기준점을 비우지 않는다.
+            continue;
+        }
+        // 새 설치와 버전 변경(업데이트)을 구분한다.
+        let mut new_programs: Vec<Program> = Vec::new();
+        let mut updated_programs: Vec<(Program, String)> = Vec::new();
+        let mut seen_keys: HashSet<String> = HashSet::new();
+        for program in &programs {
+            if program.system {
+                continue;
+            }
+            let key = program_watch_key(program);
+            if !seen_keys.insert(key.clone()) {
+                continue;
+            }
+            match known.get(&key) {
+                None => new_programs.push(program.clone()),
+                Some(old_version)
+                    if !old_version.trim().is_empty()
+                        && !program.version.trim().is_empty()
+                        && !old_version
+                            .trim()
+                            .eq_ignore_ascii_case(program.version.trim()) =>
+                {
+                    updated_programs
+                        .push((program.clone(), old_version.clone()));
+                }
+                _ => {}
+            }
+        }
+        known = programs
             .iter()
-            .filter(|p| !p.system && !known.contains(&program_watch_key(p)))
-            .cloned()
+            .map(|p| (program_watch_key(p), p.version.clone()))
             .collect();
-        known = programs.iter().map(program_watch_key).collect();
-        if new_programs.is_empty() {
+        if new_programs.is_empty() && updated_programs.is_empty() {
             empty_polls += 1;
             // 새 프로그램이 없어도 스냅샷을 주기적으로(60초) 갱신해
             // 오래된 폴더 차이가 다음 설치에 잘못 붙지 않게 한다.
             if empty_polls >= 12 {
-                snapshot = take_snapshot();
+                let refreshed = take_snapshot();
+                if !alive() {
+                    return;
+                }
+                snapshot = refreshed;
                 empty_polls = 0;
             }
             continue;
         }
         empty_polls = 0;
         for program in &new_programs {
-            notify_new_program(program);
+            if !alive() {
+                return;
+            }
+            notify_new_program(program, None);
         }
-        // 폴더 스냅샷 차이로 monitors.json에도 기록해 삭제 때 활용한다.
-        // 여러 개가 한꺼번에 설치되면 폴더를 누구 것인지 알 수 없어
-        // 그때는 레지스트리 키만 각 프로그램에 기록한다.
+        for (program, old_version) in &updated_programs {
+            if !alive() {
+                return;
+            }
+            notify_new_program(program, Some(old_version));
+        }
+        if !alive() {
+            return;
+        }
+        // 업데이트만 있으면 설치 기록을 새로 만들지 않고 스냅샷만 갱신한다.
         let after = take_snapshot();
-        let mut new_folders: Vec<String> = after
-            .folders
-            .iter()
-            .filter(|(lower, _)| !snapshot.folders.contains_key(*lower))
-            .map(|(_, original)| original.clone())
-            .collect();
-        new_folders.sort_by_key(|p| p.len());
-        let mut paths: Vec<String> = Vec::new();
-        for folder in new_folders {
-            let lower = folder.to_lowercase();
-            if paths
-                .iter()
-                .any(|kept| lower.starts_with(&format!("{}\\", kept.to_lowercase())))
-            {
-                continue;
-            }
-            paths.push(folder);
-            if paths.len() >= 200 {
-                break;
-            }
+        if !alive() {
+            return;
         }
-        let startup_values: Vec<String> = after
-            .run_values
-            .difference(&snapshot.run_values)
-            .cloned()
-            .collect();
-        let _guard = records_lock();
-        if let Ok(mut records) = read_monitors(&app) {
-            for program in &new_programs {
-                let single = new_programs.len() == 1;
-                records.retain(|r| normalize(&r.program_name) != normalize(&program.name));
-                records.push(MonitorRecord {
-                    program_name: program.name.clone(),
-                    program_id: program.id.clone(),
-                    install_location: program.install_location.clone(),
-                    installer_file: String::new(),
-                    paths: if single { paths.clone() } else { Vec::new() },
-                    registry_keys: vec![program.id.clone()],
-                    startup_values: if single {
-                        startup_values.clone()
-                    } else {
-                        Vec::new()
-                    },
-                    timestamp: now_secs(),
-                });
+        if !new_programs.is_empty() {
+            // 폴더 스냅샷 차이로 monitors.json에도 기록해 삭제 때 활용한다.
+            // 여러 개가 한꺼번에 설치되면 폴더를 누구 것인지 알 수 없어
+            // 그때는 레지스트리 키만 각 프로그램에 기록한다.
+            let paths: Vec<String> = select_new_monitor_folders(&snapshot, &after)
+                .into_iter()
+                .filter(|path| Path::new(path).exists())
+                .collect();
+            let startup_values: Vec<String> = after
+                .run_values
+                .difference(&snapshot.run_values)
+                .filter(|value| after.run_values.contains(*value))
+                .cloned()
+                .collect();
+            let _guard = records_lock();
+            // 기록 직전에도 꺼졌는지 확인한다.
+            if !alive() {
+                return;
             }
-            let _ = write_monitors(&app, &records);
+            if let Ok(mut records) = read_monitors(&app) {
+                for program in &new_programs {
+                    let single = new_programs.len() == 1;
+                    records.retain(|r| {
+                        if !program.id.trim().is_empty()
+                            && !r.program_id.trim().is_empty()
+                        {
+                            !r.program_id.eq_ignore_ascii_case(&program.id)
+                        } else {
+                            normalize(&r.program_name) != normalize(&program.name)
+                        }
+                    });
+                    records.push(MonitorRecord {
+                        program_name: program.name.clone(),
+                        program_id: program.id.clone(),
+                        install_location: program.install_location.clone(),
+                        installer_file: String::new(),
+                        paths: if single { paths.clone() } else { Vec::new() },
+                        registry_keys: vec![program.id.clone()],
+                        startup_values: if single {
+                            startup_values.clone()
+                        } else {
+                            Vec::new()
+                        },
+                        timestamp: now_secs(),
+                    });
+                }
+                if alive() {
+                    let _ = write_monitors(&app, &records);
+                }
+            }
         }
         snapshot = after;
     }
@@ -9728,26 +14474,46 @@ fn install_watch_thread(app: AppHandle, generation: u64) {
 
 #[tauri::command]
 async fn set_install_watch(app: AppHandle, enabled: bool) -> bool {
-    // 같은 값 재호출이면 세대를 올리지 않아 기존 스레드가 죽지 않는다.
-    let was_on = INSTALL_WATCH_ON.load(Ordering::SeqCst);
-    if was_on == enabled {
-        return enabled;
-    }
-    INSTALL_WATCH_ON.store(enabled, Ordering::SeqCst);
-    // 상태가 바뀔 때만 세대를 올려 이전 스레드가 확실히 멈추게 한다.
-    let generation = INSTALL_WATCH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    if enabled {
-        #[cfg(windows)]
-        {
-            std::thread::spawn(move || install_watch_thread(app, generation));
+    // 기준점 캡처가 블로킹이라 spawn_blocking에서 전환 전체를 직렬화한다.
+    tauri::async_runtime::spawn_blocking(move || {
+        let _toggle_guard = INSTALL_WATCH_TOGGLE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // swap으로 확인-저장을 원자화한다. 같은 값 재호출이면 세대를
+        // 올리지 않아 기존 스레드가 죽지 않는다.
+        let was_on = INSTALL_WATCH_ON.swap(enabled, Ordering::SeqCst);
+        if was_on == enabled {
+            return enabled;
         }
-        #[cfg(not(windows))]
-        {
-            let _ = app;
-            let _ = generation;
+        let generation = INSTALL_WATCH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        if enabled {
+            #[cfg(windows)]
+            {
+                // 켜는 순간 기준점을 잡아 스레드 시작 전 설치를 놓치지 않는다.
+                let known: HashMap<String, String> = list_programs_light()
+                    .iter()
+                    .map(|p| (program_watch_key(p), p.version.clone()))
+                    .collect();
+                let snapshot = take_snapshot();
+                // 캡처 중 다시 꺼졌으면 스레드를 만들지 않는다.
+                if INSTALL_WATCH_ON.load(Ordering::SeqCst)
+                    && INSTALL_WATCH_GEN.load(Ordering::SeqCst) == generation
+                {
+                    std::thread::spawn(move || {
+                        install_watch_thread(app, generation, known, snapshot)
+                    });
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = app;
+                let _ = generation;
+            }
         }
-    }
-    enabled
+        enabled
+    })
+    .await
+    .unwrap_or(enabled)
 }
 
 // ---------------------------------------------------------------------------
@@ -9770,9 +14536,26 @@ struct DisabledStartup {
     key_path: String,
     value_name: String,
     command: String,
-    /// 원래 값 타입 ("REG_SZ" | "REG_EXPAND_SZ", 옛 기록은 REG_SZ)
+    /// 원래 값 타입 ("REG_SZ" | "REG_EXPAND_SZ" | "REG_MULTI_SZ", 옛 기록은 REG_SZ)
     #[serde(default = "default_startup_value_type")]
     value_type: String,
+    /// 원래 원본 바이트 hex (정확한 롤백용, 옛 기록에는 없음)
+    #[serde(default)]
+    raw_hex: String,
+}
+
+fn bytes_to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hex_to_bytes(hex: &str) -> Option<Vec<u8>> {
+    if !hex.is_ascii() || hex.len() % 2 != 0 || hex.len() > 1024 * 1024 {
+        return None;
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
+        .collect()
 }
 
 fn default_startup_value_type() -> String {
@@ -9783,7 +14566,30 @@ fn read_disabled_startup(app: &AppHandle) -> Result<Vec<DisabledStartup>, String
     let file = app_data_file(app, "startup_disabled.json")?;
     // 손상 시 격리하고 오류를 돌려준다 (빈 목록으로 덮어써 복원 정보를 잃지 않음).
     match read_json_file_or_quarantine::<Vec<DisabledStartup>>(&file) {
-        Ok(Some(items)) => Ok(items),
+        Ok(Some(items)) => {
+            // 내용 검증 + 대소문자 중복 제거 (첫 기록 유지).
+            let mut seen: HashSet<String> = HashSet::new();
+            Ok(items
+                .into_iter()
+                .filter(|d| {
+                    (d.hive.eq_ignore_ascii_case("HKLM")
+                        || d.hive.eq_ignore_ascii_case("HKCU"))
+                        && STARTUP_RUN_ROOTS
+                            .iter()
+                            .any(|r| r.eq_ignore_ascii_case(&d.key_path))
+                        && !d.value_name.is_empty()
+                        && d.value_name.chars().count() <= 1024
+                        && d.command.chars().count() <= 8192
+                        && seen.insert(format!(
+                            "{}|{}|{}",
+                            d.hive.to_uppercase(),
+                            d.key_path.to_lowercase(),
+                            d.value_name.to_lowercase()
+                        ))
+                })
+                .take(1000)
+                .collect())
+        }
         Ok(None) => Ok(Vec::new()),
         Err(e) => Err(format!("시작 프로그램 상태 읽기 실패: {e}")),
     }
@@ -9819,6 +14625,8 @@ fn list_startup_items_impl(app: &AppHandle) -> Result<Vec<StartupItem>, String> 
     use winreg::RegKey;
 
     let mut items: Vec<StartupItem> = Vec::new();
+    // 대소문자만 다른 중복 기록/값은 한 번만 보여준다 (켜진 쪽 우선).
+    let mut seen_reg: HashSet<String> = HashSet::new();
     for (hive_name, hive) in [
         ("HKCU", RegKey::predef(HKEY_CURRENT_USER)),
         ("HKLM", RegKey::predef(HKEY_LOCAL_MACHINE)),
@@ -9828,9 +14636,29 @@ fn list_startup_items_impl(app: &AppHandle) -> Result<Vec<StartupItem>, String> 
                 continue;
             };
             for (value_name, _) in key.enum_values().filter_map(|r| r.ok()) {
-                let command: String = key
-                    .get_value::<String, _>(&value_name)
-                    .unwrap_or_default();
+                let seen_key = format!(
+                    "{hive_name}|{}|{}",
+                    root.to_lowercase(),
+                    value_name.to_lowercase()
+                );
+                if !seen_reg.insert(seen_key) {
+                    continue;
+                }
+                // REG_MULTI_SZ는 여러 문자열을 "; "로 이어 표시한다.
+                let command: String = match key.get_raw_value(&value_name) {
+                    Ok(raw)
+                        if raw.vtype == winreg::enums::RegType::REG_MULTI_SZ =>
+                    {
+                        reg_string_from_bytes(&raw.bytes)
+                            .split('\0')
+                            .filter(|part| !part.is_empty())
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    }
+                    _ => key
+                        .get_value::<String, _>(&value_name)
+                        .unwrap_or_default(),
+                };
                 items.push(StartupItem {
                     id: format!(
                         "reg|{hive_name}|{root}|{}",
@@ -9845,6 +14673,15 @@ fn list_startup_items_impl(app: &AppHandle) -> Result<Vec<StartupItem>, String> 
         }
     }
     for disabled in read_disabled_startup(app)? {
+        let seen_key = format!(
+            "{}|{}|{}",
+            disabled.hive.to_uppercase(),
+            disabled.key_path.to_lowercase(),
+            disabled.value_name.to_lowercase()
+        );
+        if !seen_reg.insert(seen_key) {
+            continue;
+        }
         items.push(StartupItem {
             id: format!(
                 "reg|{}|{}|{}",
@@ -9929,34 +14766,53 @@ fn set_startup_enabled_impl(app: &AppHandle, id: &str, enabled: bool) -> Result<
         let _guard = records_lock();
         let mut disabled = read_disabled_startup(app)?;
         if enabled {
+            // 대소문자만 다른 기록도 같은 항목으로 찾고, 중복 기록은 함께 정리한다.
+            let matches_entry = |d: &DisabledStartup| {
+                d.hive.eq_ignore_ascii_case(hive_name)
+                    && d.key_path.eq_ignore_ascii_case(key_path)
+                    && d.value_name.eq_ignore_ascii_case(value_name)
+            };
             let pos = disabled
                 .iter()
-                .position(|d| {
-                    d.hive == hive_name
-                        && d.key_path.eq_ignore_ascii_case(key_path)
-                        && d.value_name == value_name
-                })
+                .position(&matches_entry)
                 .ok_or_else(|| "꺼둔 기록을 찾지 못했어요.".to_string())?;
-            let entry = disabled.remove(pos);
+            let entry = disabled[pos].clone();
             let vtype = match entry.value_type.as_str() {
                 "REG_EXPAND_SZ" => winreg::enums::RegType::REG_EXPAND_SZ,
+                "REG_MULTI_SZ" => winreg::enums::RegType::REG_MULTI_SZ,
                 _ => winreg::enums::RegType::REG_SZ,
+            };
+            let bytes = if entry.raw_hex.is_empty() {
+                reg_string_to_bytes(&entry.command)
+            } else {
+                hex_to_bytes(&entry.raw_hex).ok_or_else(|| {
+                    "꺼둔 기록이 손상돼 켜지 않았어요.".to_string()
+                })?
             };
             let key = hive
                 .open_subkey_with_flags(key_path, KEY_SET_VALUE)
                 .map_err(|e| format!("시작 프로그램 키 열기 실패(관리자 권한이 필요할 수 있어요): {e}"))?;
-            // 원래 값 타입 그대로 복원한다.
-            key.set_raw_value(
-                value_name,
-                &RegValue {
-                    vtype,
-                    bytes: reg_string_to_bytes(&entry.command),
-                },
-            )
-            .map_err(|e| format!("시작 프로그램 켜기 실패: {e}"))?;
+            // 그 사이 같은 이름의 값이 새로 생겼으면 덮어쓰지 않는다.
+            match key.get_raw_value(value_name) {
+                Ok(_) => {
+                    return Err(
+                        "같은 이름의 시작 프로그램 값이 이미 있어 덮어쓰지 않았어요."
+                            .into(),
+                    )
+                }
+                Err(e) if reg_error_is_not_found(&e) => {}
+                Err(e) => {
+                    return Err(format!("시작 프로그램 값 확인 실패: {e}"))
+                }
+            }
+            // 원래 값 타입/원본 바이트 그대로 복원한다.
+            key.set_raw_value(&entry.value_name, &RegValue { vtype, bytes })
+                .map_err(|e| format!("시작 프로그램 켜기 실패: {e}"))?;
+            disabled.retain(|d| !matches_entry(d));
             // 두 단계 중 기록 저장이 실패하면 레지스트리 값을 되돌린다.
             if let Err(e) = write_disabled_startup(app, &disabled) {
-                return Err(match key.delete_value(value_name) {
+                // 원래 상태는 "값 없음"이었으므로 방금 쓴 값만 지우면 정확히 되돌아간다.
+                return Err(match key.delete_value(&entry.value_name) {
                     Ok(()) => format!("시작 프로그램 상태 저장 실패로 되돌렸어요: {e}"),
                     Err(rollback_err) => format!(
                         "시작 프로그램 상태 저장 실패: {e} (되돌리기도 실패: {rollback_err})"
@@ -9974,20 +14830,31 @@ fn set_startup_enabled_impl(app: &AppHandle, id: &str, enabled: bool) -> Result<
             let value_type = match raw.vtype {
                 winreg::enums::RegType::REG_SZ => "REG_SZ",
                 winreg::enums::RegType::REG_EXPAND_SZ => "REG_EXPAND_SZ",
+                winreg::enums::RegType::REG_MULTI_SZ => "REG_MULTI_SZ",
                 _ => {
                     return Err(
                         "문자열이 아닌 시작 프로그램 값이라 끄지 않았어요.".into(),
                     )
                 }
             };
-            let command = reg_string_from_bytes(&raw.bytes);
+            let command = if value_type == "REG_MULTI_SZ" {
+                reg_string_from_bytes(&raw.bytes)
+                    .split('\0')
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            } else {
+                reg_string_from_bytes(&raw.bytes)
+            };
+            let raw_hex = bytes_to_hex(&raw.bytes);
+            let original_raw = raw;
             drop(key);
             // 보관 먼저, 그다음 제거 (복원 가능하게)
             let original_disabled = disabled.clone();
             disabled.retain(|d| {
-                !(d.hive == hive_name
+                !(d.hive.eq_ignore_ascii_case(hive_name)
                     && d.key_path.eq_ignore_ascii_case(key_path)
-                    && d.value_name == value_name)
+                    && d.value_name.eq_ignore_ascii_case(value_name))
             });
             disabled.push(DisabledStartup {
                 hive: hive_name.to_string(),
@@ -9995,11 +14862,24 @@ fn set_startup_enabled_impl(app: &AppHandle, id: &str, enabled: bool) -> Result<
                 value_name: value_name.to_string(),
                 command,
                 value_type: value_type.to_string(),
+                raw_hex,
             });
             write_disabled_startup(app, &disabled)?;
+            // 지우기 직전 값이 그대로인지 다시 확인한다 (그 사이 바뀐 값 보호).
             let delete_result = hive
                 .open_subkey_with_flags(key_path, KEY_SET_VALUE)
-                .and_then(|key| key.delete_value(value_name));
+                .and_then(|key| {
+                    let current = key.get_raw_value(value_name)?;
+                    if current.vtype != original_raw.vtype
+                        || current.bytes != original_raw.bytes
+                    {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::Other,
+                            "값이 그 사이 바뀌어 끄지 않았어요",
+                        ));
+                    }
+                    key.delete_value(value_name)
+                });
             if let Err(e) = delete_result {
                 // 값 제거 실패 시 보관 기록을 원래대로 되돌린다.
                 return Err(match write_disabled_startup(app, &original_disabled) {
@@ -10165,9 +15045,20 @@ fn is_symlink_path(path: &Path) -> bool {
 
 fn list_browser_extensions_impl() -> Result<Vec<BrowserExtension>, String> {
     let local = env_path("LOCALAPPDATA").ok_or("AppData 폴더를 찾지 못했어요.")?;
-    let browsers: [(&str, PathBuf); 2] = [
+    let browsers: Vec<(&str, PathBuf)> = vec![
         ("Chrome", local.join(r"Google\Chrome\User Data")),
         ("Edge", local.join(r"Microsoft\Edge\User Data")),
+        (
+            "Brave",
+            local.join(r"BraveSoftware\Brave-Browser\User Data"),
+        ),
+        ("Whale", local.join(r"Naver\Naver Whale\User Data")),
+        ("Vivaldi", local.join(r"Vivaldi\User Data")),
+        ("Chromium", local.join(r"Chromium\User Data")),
+        (
+            "Yandex",
+            local.join(r"Yandex\YandexBrowser\User Data"),
+        ),
     ];
     let mut out: Vec<BrowserExtension> = Vec::new();
     for (browser, user_data) in &browsers {
@@ -10268,6 +15159,26 @@ async fn list_browser_extensions() -> Result<Vec<BrowserExtension>, String> {
         .map_err(|e| e.to_string())?
 }
 
+/// 브라우저 프로세스가 실행 중인지 확인한다. 확인할 수 없으면 None.
+#[cfg(windows)]
+fn browser_process_running(exe_name: &str) -> Option<bool> {
+    let filter = format!("IMAGENAME eq {exe_name}");
+    let (ok, stdout, _stderr) = run_system_command(
+        "tasklist.exe",
+        &["/FI", &filter, "/FO", "CSV", "/NH"],
+        15,
+    )
+    .ok()?;
+    if !ok {
+        return None;
+    }
+    Some(
+        stdout
+            .lines()
+            .any(|line| line.to_lowercase().contains(&exe_name.to_lowercase())),
+    )
+}
+
 #[cfg(windows)]
 fn delete_browser_extension_impl(path: &str) -> Result<(), String> {
     // 링크 자체는 거부한다 (canonicalize가 대상을 가리키게 하지 않음).
@@ -10275,49 +15186,121 @@ fn delete_browser_extension_impl(path: &str) -> Result<(), String> {
         return Err(validation_error("링크인 확장 폴더는 삭제하지 않아요."));
     }
     let canonical = validate_fs_delete(path)?;
-    // 실제 프로필 구조와 컴포넌트 단위로 대조한다:
-    // ...\AppData\Local\(Google\Chrome|Microsoft\Edge)\User Data\
-    //   <Default|Profile N|Guest Profile>\Extensions\<확장 id>
+    // LOCALAPPDATA도 canonicalize해 8.3 짧은 이름/정션/이동된 프로필
+    // 차이를 없앤 뒤, 그 아래 상대 구조로 대조한다.
     let local = env_path("LOCALAPPDATA").ok_or("AppData 폴더를 찾지 못했어요.")?;
-    if !path_is_within(&canonical, &local) {
-        return Err(validation_error("브라우저 확장 폴더가 아니에요."));
-    }
-    let components = path_components_lower(&canonical);
-    let structure_ok = components.windows(8).any(|w| {
-        let browser_ok = (w[2] == "google" && w[3] == "chrome")
-            || (w[2] == "microsoft" && w[3] == "edge");
-        let profile_ok = w[5] == "default"
-            || w[5] == "guest profile"
-            || w[5]
+    let local_canonical = std::fs::canonicalize(&local).unwrap_or(local);
+    let relative = canonical
+        .strip_prefix(&local_canonical)
+        .map_err(|_| validation_error("브라우저 확장 폴더가 아니에요."))?;
+    let components: Vec<String> = relative
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .collect();
+    // (상대 경로 패턴, 프로세스 이름, 표시 이름)
+    const BROWSERS: &[(&[&str], &str, &str)] = &[
+        (&["google", "chrome", "user data"], "chrome.exe", "Chrome"),
+        (&["microsoft", "edge", "user data"], "msedge.exe", "Edge"),
+        (
+            &["bravesoftware", "brave-browser", "user data"],
+            "brave.exe",
+            "Brave",
+        ),
+        (&["naver", "naver whale", "user data"], "whale.exe", "Whale"),
+        (&["vivaldi", "user data"], "vivaldi.exe", "Vivaldi"),
+        (&["chromium", "user data"], "chrome.exe", "Chromium"),
+        (
+            &["yandex", "yandexbrowser", "user data"],
+            "browser.exe",
+            "Yandex",
+        ),
+    ];
+    let profile_ok = |name: &str| {
+        name == "default"
+            || name == "guest profile"
+            || name
                 .strip_prefix("profile ")
-                .map(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
-                .unwrap_or(false);
-        let id_ok = (16..=64).contains(&w[7].chars().count())
-            && w[7]
+                .map(|rest| {
+                    !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
+                })
+                .unwrap_or(false)
+    };
+    let id_ok = |name: &str| {
+        (16..=64).contains(&name.chars().count())
+            && name
                 .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-        w[0] == "appdata"
-            && w[1] == "local"
-            && browser_ok
-            && w[4] == "user data"
-            && profile_ok
-            && w[6] == "extensions"
-            && id_ok
-    }) && components
-        .last()
-        .map(|last| {
-            components
-                .windows(8)
-                .any(|w| &w[7] == last && w[6] == "extensions")
-        })
-        .unwrap_or(false);
-    // 확장 id가 마지막 컴포넌트여야 한다 (버전 폴더 등 하위 삭제 금지).
-    let ends_with_id = components.len() >= 8
-        && components[components.len() - 2] == "extensions";
-    if !structure_ok || !ends_with_id {
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            && name != "temp"
+    };
+    let matched_browser = BROWSERS.iter().find(|(pattern, _, _)| {
+        components.len() == pattern.len() + 3
+            && components[..pattern.len()]
+                .iter()
+                .map(|c| c.as_str())
+                .eq(pattern.iter().copied())
+            && profile_ok(&components[pattern.len()])
+            && components[pattern.len() + 1] == "extensions"
+            && id_ok(&components[pattern.len() + 2])
+    });
+    let Some((_, process_name, browser_name)) = matched_browser else {
         return Err(validation_error("브라우저 확장 폴더가 아니에요."));
+    };
+
+    // 삭제 직전 manifest를 다시 검증한다. 버전 폴더 중 하나라도
+    // 읽을 수 있는 manifest.json(name/version)이 있어야 확장으로 본다.
+    let mut manifest_ok = false;
+    if let Ok(entries) = std::fs::read_dir(&canonical) {
+        for entry in entries.filter_map(|e| e.ok()) {
+            if is_symlink_path(&entry.path()) || !entry.path().is_dir() {
+                continue;
+            }
+            if let Some(manifest) =
+                read_json_capped(&entry.path().join("manifest.json"), 1024 * 1024)
+            {
+                let has_name = manifest
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(|v| !v.trim().is_empty())
+                    .unwrap_or(false);
+                let has_version = manifest
+                    .get("version")
+                    .and_then(|v| v.as_str())
+                    .map(|v| !v.trim().is_empty())
+                    .unwrap_or(false);
+                if has_name && has_version {
+                    manifest_ok = true;
+                    break;
+                }
+            }
+        }
     }
-    trash::delete(&canonical).map_err(|e| format!("휴지통으로 보내기 실패: {e}"))
+    if !manifest_ok {
+        return Err(validation_error(
+            "확장 manifest를 확인하지 못해 삭제하지 않았어요. 이미 일부만 남은 폴더일 수 있어요.",
+        ));
+    }
+
+    // 브라우저가 실행 중이면 종료 시 설정(Secure Preferences)을 다시 써서
+    // 확장 등록이 남거나 폴더가 되살아날 수 있어 먼저 닫게 안내한다.
+    if browser_process_running(process_name) == Some(true) {
+        return Err(format!(
+            "{browser_name}가 실행 중이라 삭제하지 않았어요. 브라우저를 완전히 종료한 뒤 다시 시도해주세요. \
+             실행 중에 폴더만 지우면 확장 등록이 남을 수 있어요."
+        ));
+    }
+
+    trash::delete(&canonical).map_err(|e| {
+        format!(
+            "휴지통으로 보내기 실패: {e} (브라우저가 실행 중이면 종료 후 다시 시도해주세요)"
+        )
+    })?;
+    if canonical.exists() {
+        return Err(
+            "확장 폴더가 아직 남아 있어요. 브라우저를 종료한 뒤 다시 시도해주세요."
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 #[cfg(not(windows))]
@@ -10501,6 +15484,108 @@ fn fill_os_random(buffer: &mut [u8]) -> Result<(), String> {
     }
 }
 
+/// NTFS 대체 데이터 스트림(ADS) 목록: (스트림 이름 ":이름:$DATA", 크기).
+/// 기본 스트림("::$DATA")은 제외한다. 확인할 수 없으면 Err(fail-closed).
+#[cfg(windows)]
+fn alternate_data_streams(path: &Path) -> Result<Vec<(String, u64)>, String> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    #[repr(C)]
+    struct FindStreamData {
+        stream_size: i64,
+        stream_name: [u16; 296],
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn FindFirstStreamW(
+            file_name: *const u16,
+            info_level: u32,
+            find_stream_data: *mut FindStreamData,
+            flags: u32,
+        ) -> *mut std::ffi::c_void;
+        fn FindNextStreamW(
+            find_stream: *mut std::ffi::c_void,
+            find_stream_data: *mut FindStreamData,
+        ) -> i32;
+        fn FindClose(find_file: *mut std::ffi::c_void) -> i32;
+    }
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut data = FindStreamData {
+        stream_size: 0,
+        stream_name: [0; 296],
+    };
+    let handle = unsafe { FindFirstStreamW(wide.as_ptr(), 0, &mut data, 0) };
+    if handle.is_null() || handle as isize == -1 {
+        // 스트림이 없는 파일 시스템 등에서는 기본 스트림만 있다고 본다.
+        let err = std::io::Error::last_os_error();
+        return match err.raw_os_error() {
+            // ERROR_HANDLE_EOF / ERROR_INVALID_FUNCTION / ERROR_NOT_SUPPORTED
+            Some(38) | Some(1) | Some(50) => Ok(Vec::new()),
+            _ => Err(format!(
+                "대체 데이터 스트림을 확인하지 못해 파쇄하지 않았어요: {err}"
+            )),
+        };
+    }
+    let mut streams = Vec::new();
+    loop {
+        let name_len = data
+            .stream_name
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(data.stream_name.len());
+        let name = std::ffi::OsString::from_wide(&data.stream_name[..name_len])
+            .to_string_lossy()
+            .to_string();
+        if !name.is_empty() && name != "::$DATA" {
+            streams.push((name, data.stream_size.max(0) as u64));
+        }
+        let ok = unsafe { FindNextStreamW(handle, &mut data) };
+        if ok == 0 {
+            break;
+        }
+        if streams.len() > 1024 {
+            unsafe { FindClose(handle) };
+            return Err("대체 데이터 스트림이 너무 많아 파쇄하지 않았어요.".into());
+        }
+    }
+    unsafe { FindClose(handle) };
+    Ok(streams)
+}
+
+#[cfg(not(windows))]
+fn alternate_data_streams(_path: &Path) -> Result<Vec<(String, u64)>, String> {
+    Ok(Vec::new())
+}
+
+/// OneDrive 등 클라우드 플레이스홀더인지 검사한다. 플레이스홀더를 열면
+/// 내려받기가 일어나고 클라우드 사본/버전 기록이 남을 수 있어 파쇄를 거부한다.
+fn is_cloud_placeholder(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+        const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+        const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+        if let Ok(meta) = std::fs::metadata(path) {
+            let attrs = meta.file_attributes();
+            return attrs
+                & (FILE_ATTRIBUTE_OFFLINE
+                    | FILE_ATTRIBUTE_RECALL_ON_OPEN
+                    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+                != 0;
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 fn shred_one_file(path: &Path) -> Result<(), String> {
     use std::io::{Seek, SeekFrom, Write};
 
@@ -10513,6 +15598,11 @@ fn shred_one_file(path: &Path) -> Result<(), String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("파일 확인 실패: {e}"))?;
     if !meta.is_file() {
         return Err("파일만 파쇄할 수 있어요.".into());
+    }
+    if is_cloud_placeholder(path) {
+        return Err(validation_error(
+            "OneDrive 플레이스홀더 파일이라 파쇄하지 않았어요. 파일을 이 장치에 항상 유지로 내려받은 뒤 다시 시도하거나, OneDrive 휴지통/버전 기록까지 확인해주세요.",
+        ));
     }
     // 하드링크가 2개 이상이면 다른 이름의 파일까지 덮어쓰므로 거부한다.
     match hard_link_count(path) {
@@ -10528,23 +15618,40 @@ fn shred_one_file(path: &Path) -> Result<(), String> {
             ));
         }
     }
+    let streams = alternate_data_streams(path)?;
     let len = meta.len();
+    let was_readonly = meta.permissions().readonly();
     // 읽기 전용이면 풀어준다. 실패하면 파쇄를 시작하지 않는다.
-    let mut perms = meta.permissions();
-    if perms.readonly() {
+    if was_readonly {
+        let mut perms = meta.permissions();
         perms.set_readonly(false);
         std::fs::set_permissions(path, perms)
             .map_err(|e| format!("읽기 전용 해제에 실패해 파쇄하지 않았어요: {e}"))?;
     }
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .open(path)
-        .map_err(|e| format!("파일 열기 실패: {e}"))?;
-    let mut buffer = vec![0u8; 64 * 1024];
-    for _pass in 0..3 {
-        file.seek(SeekFrom::Start(0))
+
+    // 중간 실패 시 원래 읽기 전용 권한을 되돌리고 부분 상태를 알린다.
+    let restore_readonly = |path: &Path| -> bool {
+        if !was_readonly {
+            return true;
+        }
+        match std::fs::metadata(path) {
+            Ok(current) => {
+                let mut perms = current.permissions();
+                perms.set_readonly(true);
+                std::fs::set_permissions(path, perms).is_ok()
+            }
+            Err(_) => false,
+        }
+    };
+
+    let overwrite_range = |file: &mut std::fs::File,
+                           start: u64,
+                           length: u64,
+                           buffer: &mut [u8]|
+     -> Result<(), String> {
+        file.seek(SeekFrom::Start(start))
             .map_err(|e| format!("파일 위치 이동 실패: {e}"))?;
-        let mut remaining = len;
+        let mut remaining = length;
         while remaining > 0 {
             let chunk = remaining.min(buffer.len() as u64) as usize;
             fill_os_random(&mut buffer[..chunk])?;
@@ -10552,11 +15659,92 @@ fn shred_one_file(path: &Path) -> Result<(), String> {
                 .map_err(|e| format!("덮어쓰기 실패: {e}"))?;
             remaining -= chunk as u64;
         }
-        file.sync_all().map_err(|e| format!("덮어쓰기 확정 실패: {e}"))?;
+        file.sync_all().map_err(|e| format!("덮어쓰기 확정 실패: {e}"))
+    };
+
+    let result = (|| -> Result<(), String> {
+        let mut buffer = vec![0u8; 64 * 1024];
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .map_err(|e| format!("파일 열기 실패: {e}"))?;
+        for _pass in 0..3 {
+            overwrite_range(&mut file, 0, len, &mut buffer)?;
+        }
+        // 파쇄 중 파일이 자랐으면 꼬리도 덮어쓴다 (최대 3회 재확인).
+        let mut covered = len;
+        for _ in 0..3 {
+            let current_len = file
+                .metadata()
+                .map(|m| m.len())
+                .map_err(|e| format!("파일 크기 확인 실패: {e}"))?;
+            if current_len <= covered {
+                break;
+            }
+            overwrite_range(&mut file, covered, current_len - covered, &mut buffer)?;
+            covered = current_len;
+        }
+        // 대체 데이터 스트림도 같은 방식으로 덮어쓰고 비운다.
+        for (stream_name, stream_len) in &streams {
+            let stream_path = PathBuf::from(format!(
+                "{}{}",
+                path.to_string_lossy(),
+                stream_name
+            ));
+            let mut stream_file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&stream_path)
+                .map_err(|e| {
+                    format!("대체 데이터 스트림({stream_name}) 열기 실패: {e}")
+                })?;
+            for _pass in 0..3 {
+                overwrite_range(&mut stream_file, 0, *stream_len, &mut buffer)?;
+            }
+            let current_len = stream_file
+                .metadata()
+                .map(|m| m.len())
+                .unwrap_or(*stream_len);
+            if current_len > *stream_len {
+                overwrite_range(
+                    &mut stream_file,
+                    *stream_len,
+                    current_len - *stream_len,
+                    &mut buffer,
+                )?;
+            }
+            stream_file
+                .set_len(0)
+                .map_err(|e| format!("대체 데이터 스트림 비우기 실패: {e}"))?;
+        }
+        file.set_len(0).map_err(|e| format!("파일 비우기 실패: {e}"))?;
+        drop(file);
+        std::fs::remove_file(path).map_err(|e| format!("파일 삭제 실패: {e}"))
+    })();
+
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let still_exists = path.exists();
+            let restored = if still_exists {
+                restore_readonly(path)
+            } else {
+                true
+            };
+            Err(format!(
+                "{error} (부분 상태: 파일이 {}일부 덮어써졌을 수 있어요{})",
+                if still_exists { "남아 있고 " } else { "없고 " },
+                if was_readonly {
+                    if restored {
+                        ", 읽기 전용 권한은 복원했어요"
+                    } else {
+                        ", 읽기 전용 권한 복원에 실패했어요"
+                    }
+                } else {
+                    ""
+                }
+            ))
+        }
     }
-    file.set_len(0).map_err(|e| format!("파일 비우기 실패: {e}"))?;
-    drop(file);
-    std::fs::remove_file(path).map_err(|e| format!("파일 삭제 실패: {e}"))
 }
 
 fn shred_files_impl(paths: Vec<String>) -> DeleteResult {
@@ -10568,6 +15756,7 @@ fn shred_files_impl(paths: Vec<String>) -> DeleteResult {
             failed: vec![DeleteFailure {
                 path: String::new(),
                 error: "한 번에 파쇄할 수 있는 파일은 1000개까지예요.".into(),
+                kind: "file".into(),
             }],
             scheduled: Vec::new(),
             backup_dir: None,
@@ -10585,6 +15774,7 @@ fn shred_files_impl(paths: Vec<String>) -> DeleteResult {
             Err(error) => failed.push(DeleteFailure {
                 path: raw.clone(),
                 error,
+                kind: "file".into(),
             }),
         }
     }
@@ -10615,21 +15805,57 @@ struct WingetUpgrade {
     available: String,
 }
 
-/// 문자 인덱스 구간으로 문자열을 자른다 (표 출력 파싱용).
-fn slice_chars(s: &str, start: usize, end: Option<usize>) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    if start >= chars.len() {
-        return String::new();
+/// 콘솔 표시 너비 (한글/한자/전각은 2칸, 결합 문자는 0칸).
+fn char_display_width(c: char) -> usize {
+    let cp = c as u32;
+    if cp == 0
+        || (0x0300..=0x036F).contains(&cp)
+        || (0x200B..=0x200F).contains(&cp)
+        || cp == 0xFEFF
+    {
+        return 0;
     }
-    let end = end.unwrap_or(chars.len()).min(chars.len());
-    if end <= start {
-        return String::new();
+    if (0x1100..=0x115F).contains(&cp)
+        || (0x2E80..=0xA4CF).contains(&cp)
+        || (0xAC00..=0xD7A3).contains(&cp)
+        || (0xF900..=0xFAFF).contains(&cp)
+        || (0xFE30..=0xFE6F).contains(&cp)
+        || (0xFF00..=0xFF60).contains(&cp)
+        || (0xFFE0..=0xFFE6).contains(&cp)
+        || (0x20000..=0x3FFFD).contains(&cp)
+    {
+        return 2;
     }
-    chars[start..end].iter().collect::<String>().trim().to_string()
+    1
 }
 
-fn char_index_of(haystack: &str, needle: &str) -> Option<usize> {
-    haystack.find(needle).map(|byte_idx| haystack[..byte_idx].chars().count())
+fn display_width(s: &str) -> usize {
+    s.chars().map(char_display_width).sum()
+}
+
+/// 표시 너비 구간으로 문자열을 자른다 (winget 표 파싱용).
+/// 한글 이름이 있어도 열 위치가 밀리지 않는다.
+fn slice_display(s: &str, start: usize, end: Option<usize>) -> String {
+    let mut out = String::new();
+    let mut column = 0usize;
+    for c in s.chars() {
+        let width = char_display_width(c);
+        let next = column + width;
+        if next > start && end.map(|e| column < e).unwrap_or(true) {
+            out.push(c);
+        }
+        column = next;
+        if end.map(|e| column >= e).unwrap_or(false) {
+            break;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn display_index_of(haystack: &str, needle: &str) -> Option<usize> {
+    haystack
+        .find(needle)
+        .map(|byte_idx| display_width(&haystack[..byte_idx]))
 }
 
 /// winget 실행 파일 절대 경로 (WindowsApps 앱 실행 별칭).
@@ -10666,7 +15892,7 @@ fn list_winget_upgrades_impl() -> Result<Vec<WingetUpgrade>, String> {
     let lines: Vec<&str> = text.lines().collect();
     // 헤더 줄 찾기: Id 열과 버전 열이 있는 줄
     let header_pos = lines.iter().position(|line| {
-        (char_index_of(line, "Id").is_some() || char_index_of(line, "ID").is_some())
+        (display_index_of(line, "Id").is_some() || display_index_of(line, "ID").is_some())
             && (line.contains("Version") || line.contains("버전"))
     });
     let Some(header_pos) = header_pos else {
@@ -10694,17 +15920,17 @@ fn list_winget_upgrades_impl() -> Result<Vec<WingetUpgrade>, String> {
         return Err("winget 출력을 해석하지 못했어요.".into());
     };
     let header = lines[header_pos];
-    let id_col = char_index_of(header, "Id")
-        .or_else(|| char_index_of(header, "ID"))
+    let id_col = display_index_of(header, "Id")
+        .or_else(|| display_index_of(header, "ID"))
         .unwrap_or(0);
-    let version_col = char_index_of(header, "Version")
-        .or_else(|| char_index_of(header, "버전"))
+    let version_col = display_index_of(header, "Version")
+        .or_else(|| display_index_of(header, "버전"))
         .unwrap_or(0);
-    let available_col = char_index_of(header, "Available")
-        .or_else(|| char_index_of(header, "사용 가능"))
-        .or_else(|| char_index_of(header, "사용가능"));
-    let source_col = char_index_of(header, "Source")
-        .or_else(|| char_index_of(header, "원본"));
+    let available_col = display_index_of(header, "Available")
+        .or_else(|| display_index_of(header, "사용 가능"))
+        .or_else(|| display_index_of(header, "사용가능"));
+    let source_col = display_index_of(header, "Source")
+        .or_else(|| display_index_of(header, "원본"));
 
     let mut out = Vec::new();
     for line in &lines[header_pos + 1..] {
@@ -10713,16 +15939,21 @@ fn list_winget_upgrades_impl() -> Result<Vec<WingetUpgrade>, String> {
             continue;
         }
         // 표 아래 안내 문구(개수 등)는 건너뛴다: id 열이 비면 표가 끝난 것.
-        let id = slice_chars(line, id_col, Some(version_col));
-        if id.is_empty() || id.contains(' ') {
+        let id = slice_display(line, id_col, Some(version_col));
+        if id.is_empty()
+            || id.contains(' ')
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
+        {
             continue;
         }
-        let current = slice_chars(line, version_col, available_col);
+        let current = slice_display(line, version_col, available_col);
         let available = available_col
-            .map(|col| slice_chars(line, col, source_col))
+            .map(|col| slice_display(line, col, source_col))
             .unwrap_or_default();
         out.push(WingetUpgrade {
-            name: slice_chars(line, 0, Some(id_col)),
+            name: slice_display(line, 0, Some(id_col)),
             id,
             current,
             available,
@@ -10744,7 +15975,10 @@ async fn list_winget_upgrades() -> Result<Vec<WingetUpgrade>, String> {
 }
 
 #[cfg(windows)]
-fn upgrade_winget_package_impl(id: &str) -> Result<String, String> {
+fn upgrade_winget_package_impl(app: &AppHandle, id: &str) -> Result<String, String> {
+    use std::io::Read;
+    use tauri::Emitter;
+
     let id = id.trim();
     if id.is_empty()
         || id.starts_with('-')
@@ -10763,21 +15997,116 @@ fn upgrade_winget_package_impl(id: &str) -> Result<String, String> {
         .ok_or_else(|| {
             "현재 업그레이드 목록에 없는 패키지라 실행하지 않았어요.".to_string()
         })?;
+    let matched_id = matched.id.clone();
     let exe = winget_exe()?;
-    // 업데이트 창이 보여도 되므로 CREATE_NO_WINDOW를 쓰지 않는다.
-    // 30분 타임아웃이 지나면 winget을 종료하고 오류를 반환한다.
+    // 출력을 받아 진행률(%)을 winget-progress 이벤트로 보내고, 실패 시
+    // 마지막 출력 줄을 사유로 붙인다. 프론트가 이벤트를 듣지 않아도
+    // 기존 완료/실패 반환 계약은 그대로다.
     let mut child = std::process::Command::new(&exe)
         .args([
             "upgrade",
             "--id",
-            &matched.id,
+            &matched_id,
             "--exact",
             "--silent",
             "--accept-package-agreements",
             "--accept-source-agreements",
         ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("winget 실행 실패: {e}"))?;
+
+    let tail: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut readers = Vec::new();
+    for pipe in [
+        child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>),
+        child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let tail = std::sync::Arc::clone(&tail);
+        let app = app.clone();
+        let event_id = matched_id.clone();
+        readers.push(std::thread::spawn(move || {
+            let mut pipe = pipe;
+            let mut buffer = [0u8; 4096];
+            let mut pending = String::new();
+            loop {
+                match pipe.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        pending.push_str(&decode_console_output(&buffer[..n]));
+                        // 진행 표시는 \r로 같은 줄을 덮어쓰므로 둘 다 나눈다.
+                        let parts: Vec<String> = pending
+                            .split(['\r', '\n'])
+                            .map(|part| part.to_string())
+                            .collect();
+                        let (complete, rest) = parts.split_at(parts.len().saturating_sub(1));
+                        for line in complete {
+                            let line = line.trim().to_string();
+                            if line.is_empty() {
+                                continue;
+                            }
+                            let percent = line
+                                .split('%')
+                                .next()
+                                .and_then(|before| {
+                                    before
+                                        .rsplit(|c: char| !c.is_ascii_digit())
+                                        .next()
+                                        .and_then(|digits| digits.parse::<u32>().ok())
+                                })
+                                .filter(|value| *value <= 100);
+                            let _ = app.emit(
+                                "winget-progress",
+                                serde_json::json!({
+                                    "id": event_id,
+                                    "percent": percent,
+                                    "line": line.chars().take(300).collect::<String>(),
+                                }),
+                            );
+                            if let Ok(mut lines) = tail.lock() {
+                                lines.push(line);
+                                if lines.len() > 50 {
+                                    let excess = lines.len() - 50;
+                                    lines.drain(0..excess);
+                                }
+                            }
+                        }
+                        pending = rest.first().cloned().unwrap_or_default();
+                        if pending.chars().count() > 4096 {
+                            pending = pending.chars().rev().take(1024).collect::<String>()
+                                .chars().rev().collect();
+                        }
+                    }
+                }
+            }
+        }));
+    }
+    let tail_text = |tail: &std::sync::Arc<std::sync::Mutex<Vec<String>>>| -> String {
+        tail.lock()
+            .map(|lines| {
+                lines
+                    .iter()
+                    .rev()
+                    .find(|line| {
+                        let lower = line.to_lowercase();
+                        lower.contains("fail")
+                            || lower.contains("error")
+                            || line.contains("실패")
+                            || line.contains("오류")
+                    })
+                    .or_else(|| lines.last())
+                    .map(|line| line.chars().take(300).collect::<String>())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+    };
+
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_secs(30 * 60);
     let status = loop {
@@ -10785,35 +16114,68 @@ fn upgrade_winget_package_impl(id: &str) -> Result<String, String> {
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if std::time::Instant::now() >= deadline {
+                    // winget과 그 자식 트리를 종료한다. 승격돼 분리된
+                    // 설치 프로그램은 남을 수 있어 그 사실을 알린다.
+                    kill_process_tree(child.id());
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(
-                        "업데이트가 30분 안에 끝나지 않아 중단했어요. 설치 프로그램이 남아 있을 수 있으니 확인해주세요."
-                            .into(),
-                    );
+                    for reader in readers {
+                        let _ = reader.join();
+                    }
+                    let detail = tail_text(&tail);
+                    return Err(format!(
+                        "업데이트가 30분 안에 끝나지 않아 winget을 중단했어요. \
+                         관리자 권한으로 분리 실행된 설치 프로그램이 남아 있을 수 있으니 \
+                         작업 관리자에서 설치 프로그램이 끝난 뒤 다시 시도해주세요.{}",
+                        if detail.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" (마지막 출력: {detail})")
+                        }
+                    ));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
             Err(e) => return Err(format!("winget 상태 확인 실패: {e}")),
         }
     };
+    for reader in readers {
+        let _ = reader.join();
+    }
+    let detail = tail_text(&tail);
     match status.code() {
         Some(0) => Ok("업데이트가 끝났어요.".into()),
-        Some(code) => Err(format!("업데이트가 실패했어요. (종료 코드 {code})")),
-        None => Err("업데이트 결과를 확인하지 못했어요.".into()),
+        Some(3010) | Some(1641) => {
+            Ok("업데이트가 끝났어요. 재부팅이 필요해요.".into())
+        }
+        Some(code) => Err(if detail.is_empty() {
+            format!("업데이트가 실패했어요. (종료 코드 {code})")
+        } else {
+            format!("업데이트가 실패했어요. (종료 코드 {code}) {detail}")
+        }),
+        None => Err(if detail.is_empty() {
+            "업데이트 결과를 확인하지 못했어요.".into()
+        } else {
+            format!("업데이트 결과를 확인하지 못했어요. {detail}")
+        }),
     }
 }
 
 #[cfg(not(windows))]
-fn upgrade_winget_package_impl(_id: &str) -> Result<String, String> {
+fn upgrade_winget_package_impl(_app: &AppHandle, _id: &str) -> Result<String, String> {
     Err("업데이트는 Windows에서만 가능해요.".into())
 }
 
 #[tauri::command]
-async fn upgrade_winget_package(id: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || upgrade_winget_package_impl(&id))
-        .await
-        .map_err(|e| e.to_string())?
+async fn upgrade_winget_package(
+    app: AppHandle,
+    id: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        upgrade_winget_package_impl(&app, &id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 // ---------------------------------------------------------------------------
@@ -10843,11 +16205,26 @@ fn install_panic_hook() {
         } else {
             "unknown panic".into()
         };
+        let log_path = dir.join("panic.log");
+        // 1MB를 넘으면 이전 로그로 밀어내고 새로 시작한다.
+        if std::fs::metadata(&log_path)
+            .map(|m| m.len() > 1024 * 1024)
+            .unwrap_or(false)
+        {
+            let old_path = dir.join("panic.log.old");
+            let _ = std::fs::remove_file(&old_path);
+            let _ = std::fs::rename(&log_path, &old_path);
+        }
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(dir.join("panic.log"))
+            .open(&log_path)
         {
+            let message: String = message
+                .chars()
+                .filter(|c| !c.is_control() || *c == '\t')
+                .take(2000)
+                .collect();
             let _ = writeln!(
                 file,
                 "{} panic at {location}: {message}",
@@ -10888,6 +16265,51 @@ fn another_instance_running() -> bool {
     already
 }
 
+/// 이미 실행 중인 창의 제목을 찾아 앞으로 가져온다 (최소화면 복원).
+#[cfg(windows)]
+fn bring_existing_window_to_front() {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(
+            enum_proc: Option<extern "system" fn(*mut c_void, isize) -> i32>,
+            l_param: isize,
+        ) -> i32;
+        fn GetWindowTextW(
+            hwnd: *mut c_void,
+            string: *mut u16,
+            max_count: i32,
+        ) -> i32;
+        fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+        fn ShowWindow(hwnd: *mut c_void, cmd_show: i32) -> i32;
+        fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
+    }
+    extern "system" fn enum_proc(hwnd: *mut std::ffi::c_void, _l_param: isize) -> i32 {
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let mut buffer = [0u16; 256];
+            let len = GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32);
+            if len <= 0 {
+                return 1;
+            }
+            let title =
+                String::from_utf16_lossy(&buffer[..len as usize]);
+            if title.starts_with("도화가 CLEANER") {
+                const SW_RESTORE: i32 = 9;
+                ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+                return 0; // 찾았으면 중단
+            }
+            1
+        }
+    }
+    unsafe {
+        EnumWindows(Some(enum_proc), 0);
+    }
+}
+
 #[cfg(not(windows))]
 fn another_instance_running() -> bool {
     false
@@ -10900,6 +16322,8 @@ fn main() {
         std::process::exit(code);
     }
     if another_instance_running() {
+        #[cfg(windows)]
+        bring_existing_window_to_front();
         return;
     }
     tauri::Builder::default()
@@ -10908,6 +16332,7 @@ fn main() {
             list_programs,
             uninstall_program,
             scan_leftovers,
+            cancel_scan_leftovers,
             delete_leftovers,
             create_restore_point,
             add_history,

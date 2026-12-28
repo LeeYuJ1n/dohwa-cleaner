@@ -9,6 +9,7 @@
     "allow-list-programs",
     "allow-uninstall-program",
     "allow-scan-leftovers",
+    "allow-cancel-scan-leftovers",
     "allow-delete-leftovers",
     "allow-create-restore-point",
     "allow-add-history",
