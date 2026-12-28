@@ -20,7 +20,7 @@ jobs:
         shell: bash
         run: |
           cargo_version=$(grep -m1 '^version' src-tauri/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
-          tauri_version=$(python -c "import json; print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
+          tauri_version=$(python -c "import json; print(json.load(open('src-tauri/tauri.conf.json', encoding='utf-8')))['version'])")
           echo "Cargo.toml: $cargo_version / tauri.conf.json: $tauri_version"
           if [ "$cargo_version" != "$tauri_version" ]; then
             echo "::error::Version mismatch between Cargo.toml and tauri.conf.json"
