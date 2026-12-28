@@ -473,6 +473,13 @@
       </div>
       <div class="setting-row">
         <div class="setting-text">
+          <div class="setting-name" data-i18n="setAutoUpdate">자동 업데이트</div>
+          <div class="setting-desc" data-i18n="setAutoUpdateDesc">새 빌드가 나오면 자동으로 다운로드·설치하고 다시 실행해요. 끄면 배너에서 직접 눌러야 해요.</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="autoUpdateCheck" data-i18n-aria="setAutoUpdate"><span class="track"></span><span class="thumb"></span></label>
+      </div>
+      <div class="setting-row">
+        <div class="setting-text">
           <div class="setting-name" data-i18n="setUpdate">업데이트 확인</div>
           <div class="setting-desc" id="updateStatus"></div>
         </div>
@@ -550,7 +557,7 @@ const I18N = {
     setQuiet:"조용한 삭제 시도",
     setQuietDesc:"창 없이 삭제할 수 있는 프로그램은 조용히 삭제해서 빠르게 진행해요.",
     setTheme:"테마", themeDefault:"기본",
-    setLanguage:"언어", setUpdate:"업데이트 확인", checkUpdate:"확인하기",
+    setLanguage:"언어", setUpdate:"업데이트 확인", checkUpdate:"확인하기", setAutoUpdate:"자동 업데이트", setAutoUpdateDesc:"새 빌드가 나오면 자동으로 다운로드·설치하고 다시 실행해요. 끄면 배너에서 직접 눌러야 해요. 포터블로 실행 중이면 설치 버전으로 업데이트돼요.", autoUpdatePending:"새 빌드 v{v}가 있어요. 지금 작업이 끝나면 자동으로 업데이트해요.", autoUpdateStarting:"새 빌드 v{v}를 자동으로 업데이트하는 중이에요…",
     restorePoint:"복원 지점", deleteSelected:"선택 삭제",
     loading:"불러오는 중이에요…", loadError:"프로그램 목록을 불러오지 못했어요.",
     notTauri:"이 화면은 도화가 CLEANER 프로그램 안에서 실행해야 해요.",
@@ -640,7 +647,7 @@ const I18N = {
     setQuiet:"Try quiet uninstall",
     setQuietDesc:"Programs that support it are removed without windows, which is faster.",
     setTheme:"Theme", themeDefault:"Default",
-    setLanguage:"Language", setUpdate:"Check for updates", checkUpdate:"Check",
+    setLanguage:"Language", setUpdate:"Check for updates", checkUpdate:"Check", setAutoUpdate:"Automatic updates", setAutoUpdateDesc:"When a new build is available, it is downloaded, installed, and relaunched automatically. Turn this off to update manually from the banner. If you are running the portable version, it updates to the installed version.", autoUpdatePending:"Build v{v} is available. It will update automatically when the current task finishes.", autoUpdateStarting:"Automatically updating to build v{v}…",
     restorePoint:"Restore point", deleteSelected:"Delete selected",
     loading:"Loading…", loadError:"Could not load the program list.",
     notTauri:"Please run this screen inside the Dohwa CLEANER app.",
@@ -729,7 +736,7 @@ const I18N = {
     setQuiet:"尝试静默卸载",
     setQuietDesc:"支持的程序将不显示窗口直接删除，速度更快。",
     setTheme:"主题", themeDefault:"默认",
-    setLanguage:"语言", setUpdate:"检查更新", checkUpdate:"检查",
+    setLanguage:"语言", setUpdate:"检查更新", checkUpdate:"检查", setAutoUpdate:"自动更新", setAutoUpdateDesc:"有新版本时会自动下载、安装并重新启动。关闭后需要在横幅中手动点击更新。如果正在运行便携版，将更新为安装版。", autoUpdatePending:"新版本 v{v} 可用。当前任务结束后将自动更新。", autoUpdateStarting:"正在自动更新到新版本 v{v}…",
     restorePoint:"还原点", deleteSelected:"删除所选",
     loading:"正在加载…", loadError:"无法加载程序列表。",
     notTauri:"请在 Dohwa CLEANER 程序内运行此界面。",
@@ -818,7 +825,7 @@ const I18N = {
     setQuiet:"静かな削除を試す",
     setQuietDesc:"対応プログラムはウィンドウなしで削除され、速く進みます。",
     setTheme:"テーマ", themeDefault:"デフォルト",
-    setLanguage:"言語", setUpdate:"アップデート確認", checkUpdate:"確認する",
+    setLanguage:"言語", setUpdate:"アップデート確認", checkUpdate:"確認する", setAutoUpdate:"自動アップデート", setAutoUpdateDesc:"新しいビルドがあると自動でダウンロード・インストールして再起動します。オフにするとバナーから手動で更新します。ポータブル版で実行中の場合はインストール版に更新されます。", autoUpdatePending:"新しいビルド v{v} があります。現在の作業が終わると自動でアップデートします。", autoUpdateStarting:"新しいビルド v{v} に自動アップデート中です…",
     restorePoint:"復元ポイント", deleteSelected:"選択を削除",
     loading:"読み込み中…", loadError:"プログラム一覧を読み込めませんでした。",
     notTauri:"この画面は Dohwa CLEANER プログラム内で実行してください。",
@@ -903,6 +910,7 @@ const defaultSettings = {
   registryBackup: true,
   quietAttempt: true,
   installWatch: false,   // 설치 모니터링 토글
+  autoUpdate: true,      // 새 빌드 자동 설치 기본 켜짐
   theme: "default",
   language: "ko",
 };
@@ -910,7 +918,7 @@ let settings = { ...defaultSettings };
 try {
   const savedRaw = JSON.parse(localStorage.getItem("dohwa-cleaner-settings") || "{}");
   const saved = (savedRaw && typeof savedRaw === "object" && !Array.isArray(savedRaw)) ? savedRaw : {};
-  for (const key of ["restorePoint", "useTrash", "registryBackup", "quietAttempt", "installWatch"]) {
+  for (const key of ["restorePoint", "useTrash", "registryBackup", "quietAttempt", "installWatch", "autoUpdate"]) {
     if (typeof saved[key] === "boolean") settings[key] = saved[key];
   }
   if (["ko", "en", "zh", "ja"].includes(saved.language)) settings.language = saved.language;
@@ -939,6 +947,9 @@ const state = {
   updateUrl: null,
   updateVersion: null,
   updating: false,
+  autoUpdateAttempted: false, // 자동 설치는 실행당 한 번만 (실패 시 수동 버튼)
+  autoUpdatePending: false,   // 작업 중이라 자동 설치 대기 중
+  autoUpdateTimer: null,
   toolsLoaded: false,
   renderedList: [],
   loadGen: 0,
@@ -1110,6 +1121,13 @@ function updateActionLocks() {
   }
   const clearBtn = $("clearHistoryBtn");
   if (clearBtn) clearBtn.disabled = destructive || state.historyBusy;
+  // 작업이 끝나면 대기 중이던 자동 업데이트를 실행한다 (모달 연속 표시와 겹치지 않게 잠시 뒤).
+  if (state.autoUpdatePending && !state.autoUpdateTimer) {
+    state.autoUpdateTimer = setTimeout(() => {
+      state.autoUpdateTimer = null;
+      scheduleAutoUpdate();
+    }, 500);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1437,6 +1455,7 @@ function setBackgroundInert(on) {
 function closeDeleteScreen() {
   $("deleteScreen").classList.remove("show");
   setBackgroundInert(false);
+  updateActionLocks();
   if (state.deleteReturnFocus && state.deleteReturnFocus.focus) {
     state.deleteReturnFocus.focus();
   }
@@ -2803,9 +2822,19 @@ function bindSettings() {
     queueInstallWatch(e.target.checked, false);
   });
   if (settings.installWatch) queueInstallWatch(true, true);
+  $("autoUpdateCheck").checked = !!settings.autoUpdate;
+  $("autoUpdateCheck").addEventListener("change", (e) => {
+    settings.autoUpdate = e.target.checked; saveSettings();
+    if (settings.autoUpdate) {
+      scheduleAutoUpdate();
+    } else {
+      state.autoUpdatePending = false;
+      refreshUpdateBanner();
+    }
+  });
   $("checkUpdateBtn").addEventListener("click", () => checkUpdate(true));
-  $("downloadUpdateBtn").addEventListener("click", installUpdate);
-  $("updateNowBtn").addEventListener("click", installUpdate);
+  $("downloadUpdateBtn").addEventListener("click", () => installUpdate(false));
+  $("updateNowBtn").addEventListener("click", () => installUpdate(false));
   $("manualDownloadBtn").addEventListener("click", () => {
     if (state.updateUrl) invoke("open_url", { url: state.updateUrl }).catch((e) => {
       $("updateBannerError").textContent = String(e && e.message || e);
@@ -2816,7 +2845,30 @@ function bindSettings() {
 
 function refreshUpdateBanner() {
   if (!state.updateVersion || state.updating) return;
-  $("updateBannerText").textContent = t("updateBanner", { v: state.updateVersion });
+  $("updateBannerText").textContent = t(
+    state.autoUpdatePending ? "autoUpdatePending" : "updateBanner",
+    { v: state.updateVersion });
+}
+
+// 새 빌드를 발견하면 버튼 없이 자동으로 설치한다. 삭제/도구 작업이나
+// 모달/삭제 화면이 열려 있으면 끝나고 실행하도록 대기 상태로 둔다.
+// 자동 설치는 실행당 한 번만 시도하고, 실패하면 배너의 수동 버튼으로 남긴다.
+function scheduleAutoUpdate() {
+  if (!settings.autoUpdate || !state.updateVersion ||
+      state.autoUpdateAttempted || state.updating) {
+    state.autoUpdatePending = false;
+    return;
+  }
+  if (destructiveBusy() || modalActive || modalQueue.length > 0 ||
+      $("deleteScreen").classList.contains("show")) {
+    state.autoUpdatePending = true;
+    refreshUpdateBanner();
+    return;
+  }
+  state.autoUpdatePending = false;
+  $("updateBanner").style.display = "";
+  $("updateBannerText").textContent = t("autoUpdateStarting", { v: state.updateVersion });
+  installUpdate(true);
 }
 
 function setUpdateStatus(key, params) {
@@ -2824,12 +2876,20 @@ function setUpdateStatus(key, params) {
   state.updateStatusParams = params || null;
   $("updateStatus").textContent = t(key, params || undefined);
 }
-async function installUpdate() {
+async function installUpdate(auto) {
   if (state.updating) return;
   if (destructiveBusy()) {
-    showBannerR("programBanner", "warn", () => esc(t("busyWait")));
+    if (auto) {
+      // 확인 직후 작업이 시작된 경우: 실패로 세지 않고 끝나면 다시 시도한다.
+      state.autoUpdatePending = true;
+      refreshUpdateBanner();
+    } else {
+      showBannerR("programBanner", "warn", () => esc(t("busyWait")));
+    }
     return;
   }
+  state.autoUpdateAttempted = true; // 성공/실패와 무관하게 자동 재시도는 하지 않는다
+  state.autoUpdatePending = false;
   state.updateCheckGen += 1; // 진행 중인 업데이트 확인 결과 무효화
   state.updating = true;
   updateActionLocks();
@@ -2879,7 +2939,9 @@ async function checkUpdate(manual) {
       $("updateBadge").style.display = "inline-block";
       $("updateBanner").style.display = "";
       refreshUpdateBanner();
+      scheduleAutoUpdate();
     } else {
+      state.autoUpdatePending = false;
       setUpdateStatus("updateLatest", { v: info.current_version });
       state.updateVersion = null;
       $("downloadUpdateBtn").style.display = "none";
