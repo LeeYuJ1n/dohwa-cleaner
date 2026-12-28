@@ -1252,6 +1252,13 @@ struct UpdateInfo {
     /// 설치 파일 자산 크기 (다운로드 상한 대조용, 프론트로 보내지 않음)
     #[serde(skip)]
     setup_size: Option<u64>,
+    /// 포터블 자산 주소/이름/크기 (포터블 실행 시 자기 교체용, 프론트 미전송)
+    #[serde(skip)]
+    portable_url: Option<String>,
+    #[serde(skip)]
+    portable_file_name: Option<String>,
+    #[serde(skip)]
+    portable_size: Option<u64>,
     /// 지난 업데이트 설치 실패 고지 (없으면 None). 프론트는 이 값을
     /// 사용자에게 보여줘야 한다. 옛 프론트는 모르는 필드를 무시한다.
     #[serde(default)]
@@ -1298,6 +1305,14 @@ fn is_setup_asset_name(name: &str) -> bool {
         && (lower.contains("setup")
             || lower.contains("installer")
             || lower.starts_with("dohwa-cleaner"))
+        && validate_single_path_component(name).is_ok()
+}
+
+/// 포터블 자산 이름인지 검사한다 (`...-portable.exe`).
+fn is_portable_asset_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.ends_with("-portable.exe")
+        && lower.starts_with("dohwa-cleaner")
         && validate_single_path_component(name).is_ok()
 }
 
@@ -1543,6 +1558,22 @@ fn fetch_update_info() -> Result<UpdateInfo, String> {
         .and_then(|a| a["name"].as_str())
         .map(|n| n.to_string());
     let setup_size = setup_asset.and_then(|a| a["size"].as_u64());
+    // 포터블 실행이면 설치 파일 대신 포터블 자산을 받아 자기 자신을 교체한다.
+    let portable_asset = assets.and_then(|assets| {
+        assets.iter().find(|a| {
+            let name = a["name"].as_str().unwrap_or_default();
+            let url = a["browser_download_url"].as_str().unwrap_or_default();
+            is_portable_asset_name(name) && validate_portable_url(url).is_ok()
+        })
+    });
+    let portable_url = portable_asset
+        .and_then(|a| a["browser_download_url"].as_str())
+        .map(|u| u.to_string());
+    let portable_file_name = portable_asset
+        .and_then(|a| a["name"].as_str())
+        .map(|n| n.to_string());
+    let portable_size = portable_asset.and_then(|a| a["size"].as_u64());
+    let portable_run = is_portable_run();
     // 설치 파일 무결성 검증용 SHA256SUMS.txt 자산도 함께 보관한다(프론트 미전송).
     let sha256sums_url = assets.and_then(|assets| {
         assets.iter().find_map(|a| {
@@ -1602,18 +1633,23 @@ fn fetch_update_info() -> Result<UpdateInfo, String> {
     // 크기 상한을 넘는 자산도 업데이트로 보지 않는다.
     // 설치 자산이 없거나 상한을 넘으면 릴리스가 불완전한 것이므로
     // "최신"으로 표시하지 않고 오류로 구분한다.
-    if setup_asset.is_none() {
-        return Err(
-            "최신 릴리스에 설치 파일이 없어 업데이트를 확인할 수 없어요. 잠시 후 다시 시도해주세요."
-                .into(),
-        );
+    // 실행 형태에 맞는 자산이 없으면 "최신"으로 표시하지 않고 오류로 구분한다.
+    let (needed_asset, needed_size, needed_label) = if portable_run {
+        (portable_asset, portable_size, "포터블 파일")
+    } else {
+        (setup_asset, setup_size, "설치 파일")
+    };
+    if needed_asset.is_none() {
+        return Err(format!(
+            "최신 릴리스에 {needed_label}이 없어 업데이트를 확인할 수 없어요. 잠시 후 다시 시도해주세요."
+        ));
     }
-    if setup_size
+    if needed_size
         .map(|size| size == 0 || size > MAX_UPDATE_INSTALLER_BYTES)
         .unwrap_or(false)
     {
         return Err(
-            "업데이트 설치 파일 크기가 허용 범위를 벗어나 설치를 중단했어요.".into(),
+            "업데이트 파일 크기가 허용 범위를 벗어나 설치를 중단했어요.".into(),
         );
     }
     // 내 빌드 ID가 0(로컬/미주입 빌드)이면 숫자 비교를 할 수 없으므로
@@ -1626,7 +1662,7 @@ fn fetch_update_info() -> Result<UpdateInfo, String> {
             // 메타(build-id)가 없거나 내 ID가 0이면 기존 방식: 설치
             // 파일이 올라온 시각과 내 빌드 시각 비교. 내 빌드의 자산은
             // 빌드 시작 몇 분 뒤에 올라오므로 10분 여유를 둔다.
-            let asset_epoch = setup_asset
+            let asset_epoch = needed_asset
                 .and_then(|a| a["updated_at"].as_str())
                 .or_else(|| json["published_at"].as_str())
                 .and_then(parse_iso8601_epoch);
@@ -1648,6 +1684,9 @@ fn fetch_update_info() -> Result<UpdateInfo, String> {
         sha256sums_url,
         setup_file_name,
         setup_size,
+        portable_url,
+        portable_file_name,
+        portable_size,
         failure_notice: update_failure_notice(),
     })
 }
@@ -1702,6 +1741,16 @@ fn validate_download_url(url: &str) -> Result<(), String> {
     }
 }
 
+/// 포터블 자산 주소 검증.
+fn validate_portable_url(url: &str) -> Result<(), String> {
+    let (_tag, file_name) = validate_release_asset_url(url)?;
+    if is_portable_asset_name(file_name) {
+        Ok(())
+    } else {
+        Err("업데이트 파일 주소를 확인하지 못했어요.".into())
+    }
+}
+
 /// build-id.txt 자산 주소 검증.
 fn validate_build_id_url(url: &str) -> Result<(), String> {
     let (_tag, file_name) = validate_release_asset_url(url)?;
@@ -1722,33 +1771,87 @@ fn validate_sha256sums_url(url: &str) -> Result<(), String> {
     }
 }
 
-/// 설치 완료 후 다시 실행할 exe 경로를 정한다.
-/// 설치된 위치에서 실행 중이면 그 경로, 포터블 실행이면 기본 설치 경로를 쓴다.
+/// 실행 형태 판정 결과.
 #[cfg(windows)]
-fn relaunch_target() -> Option<PathBuf> {
-    if let Ok(current) = std::env::current_exe() {
-        let name_ok = current
-            .file_name()
-            .map(|n| n.to_string_lossy().to_lowercase() == "dohwa-cleaner.exe")
-            .unwrap_or(false);
-        if name_ok {
-            if let Some(parent) = current.parent() {
-                // 부분 문자열이 아니라 알려진 폴더 아래인지로 판정한다.
-                // (D:\appdata\local\... 같은 우연한 경로 오인 방지)
-                let under_known = ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"]
-                    .iter()
-                    .filter_map(|var| env_path(var))
-                    .any(|root| path_is_within(parent, &root));
-                // NSIS 설치 폴더에는 uninstall.exe가 함께 있다.
-                let installed_here =
-                    parent.join("uninstall.exe").is_file() || under_known;
-                if installed_here {
-                    return Some(current);
-                }
+enum RunMode {
+    /// 설치본: 업데이트는 NSIS 설치 후 이 exe를 다시 실행한다.
+    Installed(PathBuf),
+    /// 포터블: 업데이트는 포터블 exe를 받아 이 파일을 교체하고 다시 실행한다.
+    Portable(PathBuf),
+}
+
+/// 현재 exe가 설치본인지 포터블인지 판정한다.
+///
+/// 판정 근거 (하나라도 맞으면 설치본):
+/// 1. 부모 폴더가 NSIS currentUser 기본 설치 위치
+///    `%LOCALAPPDATA%\도화가 CLEANER`와 정확히 같다.
+/// 2. Uninstall 레지스트리(HKCU/HKLM x 64/32비트)에 우리 프로그램
+///    (DisplayName에 CLEANER 포함) 항목이 있고 그 InstallLocation이
+///    부모 폴더와 같다. 사용자가 설치 위치를 바꾼 경우를 잡는다.
+/// 3. exe 이름이 dohwa-cleaner.exe이고 같은 폴더에 uninstall.exe가 있다
+///    (NSIS 설치 폴더의 특징).
+/// 그 외(다운로드 폴더, 바탕화면, USB 등에서 실행)는 포터블로 본다.
+/// 설치본을 포터블로 오인하면 설치 폴더의 exe만 교체돼 제거 프로그램과
+/// 어긋날 수 있어, 위 근거가 있으면 설치본 쪽으로 기운다.
+#[cfg(windows)]
+fn current_run_mode() -> RunMode {
+    let current = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(_) => {
+            // 현재 exe를 모르면 기존 방식(설치 후 기본 위치 재실행)으로 간다.
+            let fallback = env_path("LOCALAPPDATA")
+                .map(|p| p.join("도화가 CLEANER").join("dohwa-cleaner.exe"))
+                .unwrap_or_default();
+            return RunMode::Installed(fallback);
+        }
+    };
+    let Some(parent) = current.parent().map(|p| p.to_path_buf()) else {
+        return RunMode::Portable(current);
+    };
+    // 근거 1: 기본 설치 위치
+    if let Some(local) = env_path("LOCALAPPDATA") {
+        let default_dir = local.join("도화가 CLEANER");
+        if paths_equal_for_compare(&parent, &default_dir) {
+            return RunMode::Installed(current);
+        }
+    }
+    // 근거 2: Uninstall 레지스트리 InstallLocation 일치
+    for (hive_name, root_path) in UNINSTALL_ROOTS {
+        for program in read_uninstall_root(hive_name, root_path) {
+            let ours = program.name.to_lowercase().contains("cleaner")
+                || program
+                    .uninstall_string
+                    .to_lowercase()
+                    .contains("dohwa-cleaner");
+            if !ours || program.install_location.trim().is_empty() {
+                continue;
+            }
+            let location = PathBuf::from(program.install_location.trim().trim_matches('"'));
+            if paths_equal_for_compare(&parent, &location) {
+                return RunMode::Installed(current);
             }
         }
     }
-    env_path("LOCALAPPDATA").map(|p| p.join("도화가 CLEANER").join("dohwa-cleaner.exe"))
+    // 근거 3: NSIS 설치 폴더 특징
+    let name_ok = current
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase() == "dohwa-cleaner.exe")
+        .unwrap_or(false);
+    if name_ok && parent.join("uninstall.exe").is_file() {
+        return RunMode::Installed(current);
+    }
+    RunMode::Portable(current)
+}
+
+/// 포터블 실행 중인지 (업데이트 자산 선택용).
+#[cfg(windows)]
+fn is_portable_run() -> bool {
+    matches!(current_run_mode(), RunMode::Portable(_))
+}
+
+#[cfg(not(windows))]
+fn is_portable_run() -> bool {
+    false
 }
 
 /// curl(System32 절대 경로, https 강제)로 파일을 내려받는다.
@@ -1801,101 +1904,177 @@ fn curl_download(
     Ok(())
 }
 
-/// 최신 설치 파일을 내려받아 SHA256SUMS.txt 해시와 대조한 뒤 무인 설치를
-/// 시작하고 앱을 종료한다. 설치가 끝나면 헬퍼가 앱을 다시 실행한다.
-/// 해시가 없거나 다르면 설치하지 않고 중단한다.
+/// 업데이트 자산을 임시 폴더에 내려받아 SHA256SUMS.txt 해시와 대조한다.
+/// 성공하면 (파일 경로, 기대 해시, 기대 크기)를 반환한다.
+/// 해시가 없거나 다르면 오류를 반환하고 호출자가 임시 폴더를 지운다.
 #[cfg(windows)]
-fn download_and_install_update_impl(app: AppHandle) -> Result<(), String> {
-    // 프론트 값을 믿지 않고 GitHub API에서 최신 릴리스를 다시 조회한다.
-    let info = fetch_update_info()?;
-    if !info.update_available {
-        return Err("이미 최신 버전이에요.".into());
-    }
-    let url = info
-        .download_url
-        .ok_or("업데이트 설치 파일을 찾지 못했어요.")?;
-    validate_download_url(&url)?;
-    let sums_url = info
-        .sha256sums_url
-        .ok_or("업데이트 검증 파일(SHA256SUMS.txt)이 없어 설치를 중단했어요.")?;
-    validate_sha256sums_url(&sums_url)?;
-    if info
-        .setup_size
+fn download_verified_update_asset(
+    dir: &Path,
+    sums_url: &str,
+    url: &str,
+    file_name: &str,
+    declared_size: Option<u64>,
+) -> Result<(PathBuf, String, u64), String> {
+    if declared_size
         .map(|size| size == 0 || size > MAX_UPDATE_INSTALLER_BYTES)
         .unwrap_or(false)
     {
         return Err("업데이트 파일 크기를 확인할 수 없어 설치를 중단했어요.".into());
     }
-    let setup_file_name = info
-        .setup_file_name
-        .filter(|name| is_setup_asset_name(name))
-        .ok_or("업데이트 설치 파일 이름을 확인하지 못했어요.")?;
+    let dest = dir.join(file_name);
+    let sums_path = dir.join("SHA256SUMS.txt");
+    curl_download(sums_url, &sums_path, 60, MAX_UPDATE_META_BYTES)?;
+    curl_download(url, &dest, 300, MAX_UPDATE_INSTALLER_BYTES)?;
+    let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    if size < 100_000 || size > MAX_UPDATE_INSTALLER_BYTES {
+        return Err("업데이트 파일이 올바르지 않아 설치를 중단했어요.".into());
+    }
+    if declared_size.map(|declared| declared != size).unwrap_or(false) {
+        return Err("업데이트 파일 크기가 릴리스 정보와 달라 설치를 중단했어요.".into());
+    }
+    let sums_text = std::fs::read_to_string(&sums_path)
+        .map_err(|e| format!("업데이트 검증 파일을 읽지 못했어요: {e}"))?;
+    let expected = sums_text.lines().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        let hash = parts.next()?;
+        let name = parts.next()?.trim_start_matches('*');
+        let base_name = name.rsplit(['/', '\\']).next().unwrap_or(name);
+        if base_name == file_name
+            && hash.len() == 64
+            && hash.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            Some(hash.to_lowercase())
+        } else {
+            None
+        }
+    });
+    let expected =
+        expected.ok_or("업데이트 검증 파일에 파일 해시가 없어 설치를 중단했어요.")?;
+    let bytes =
+        std::fs::read(&dest).map_err(|e| format!("업데이트 파일을 읽지 못했어요: {e}"))?;
+    if sha256_hex(&bytes) != expected {
+        return Err("업데이트 파일 해시가 일치하지 않아 설치를 중단했어요.".into());
+    }
+    Ok((dest, expected, size))
+}
 
-    // 난수 이름 임시 폴더를 신규 생성으로 강제한다(이미 있으면 실패).
+/// 헬퍼 실행 직전 재검증: 폴더/자산/스크립트가 링크로 바뀌지 않았고
+/// 자산 해시가 검증 때와 같은지 확인한다.
+#[cfg(windows)]
+fn revalidate_update_asset(
+    dir: &Path,
+    asset: &Path,
+    script_path: &Path,
+    expected_hash: &str,
+    expected_size: u64,
+) -> Result<(), String> {
+    for path in [dir, asset, script_path] {
+        let meta = std::fs::symlink_metadata(path)
+            .map_err(|e| format!("업데이트 파일 확인 실패: {e}"))?;
+        if meta.file_type().is_symlink() {
+            return Err("업데이트 파일이 링크로 바뀌어 설치를 중단했어요.".into());
+        }
+    }
+    let parent = asset
+        .parent()
+        .ok_or_else(|| "업데이트 파일 위치를 확인할 수 없어요.".to_string())?;
+    if normalize_path_for_compare(parent) != normalize_path_for_compare(dir) {
+        return Err("업데이트 파일 위치가 올바르지 않아 설치를 중단했어요.".into());
+    }
+    let bytes =
+        std::fs::read(asset).map_err(|e| format!("업데이트 파일을 읽지 못했어요: {e}"))?;
+    if bytes.len() as u64 != expected_size || sha256_hex(&bytes) != expected_hash {
+        return Err("업데이트 파일이 검증 뒤 바뀌어 설치를 중단했어요.".into());
+    }
+    Ok(())
+}
+
+/// 업데이트 헬퍼(PowerShell 스크립트)를 숨김 창으로 띄운다.
+/// 경로는 스크립트 문자열에 끼워 넣지 않고 환경변수로만 넘긴다(주입 차단).
+#[cfg(windows)]
+fn spawn_update_helper(
+    script_path: &Path,
+    envs: &[(&str, String)],
+) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut cmd = std::process::Command::new(powershell_exe());
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-WindowStyle",
+        "Hidden",
+        "-File",
+    ])
+    .arg(script_path)
+    .creation_flags(CREATE_NO_WINDOW);
+    for (key, value) in envs {
+        cmd.env(key, value);
+    }
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("업데이트 설치 시작 실패: {e}"))
+}
+
+/// 난수 이름 업데이트 임시 폴더를 신규 생성으로 강제한다.
+#[cfg(windows)]
+fn create_update_temp_dir() -> Result<PathBuf, String> {
     let dir = std::env::temp_dir().join(format!(
         "dohwa-cleaner-update-{}",
         random_token()
     ));
     std::fs::create_dir(&dir).map_err(|e| format!("임시 폴더 생성 실패: {e}"))?;
-    let installer = dir.join(&setup_file_name);
-    let sums_path = dir.join("SHA256SUMS.txt");
+    Ok(dir)
+}
 
-    let download_result = (|| -> Result<(String, u64), String> {
-        curl_download(&sums_url, &sums_path, 60, MAX_UPDATE_META_BYTES)?;
-        curl_download(&url, &installer, 300, MAX_UPDATE_INSTALLER_BYTES)?;
-        let size = std::fs::metadata(&installer).map(|m| m.len()).unwrap_or(0);
-        if size < 100_000 || size > MAX_UPDATE_INSTALLER_BYTES {
-            return Err("업데이트 파일이 올바르지 않아 설치를 중단했어요.".into());
-        }
-        // SHA256SUMS.txt에서 설치 파일명의 해시를 찾아 실제 해시와 대조한다.
-        let sums_text = std::fs::read_to_string(&sums_path)
-            .map_err(|e| format!("업데이트 검증 파일을 읽지 못했어요: {e}"))?;
-        let expected = sums_text.lines().find_map(|line| {
-            let mut parts = line.split_whitespace();
-            let hash = parts.next()?;
-            let name = parts.next()?.trim_start_matches('*');
-            let base_name = name.rsplit(['/', '\\']).next().unwrap_or(name);
-            if base_name == setup_file_name
-                && hash.len() == 64
-                && hash.chars().all(|c| c.is_ascii_hexdigit())
-            {
-                Some(hash.to_lowercase())
-            } else {
-                None
-            }
-        });
-        let expected = expected.ok_or(
-            "업데이트 검증 파일에 설치 파일 해시가 없어 설치를 중단했어요.",
-        )?;
-        let installer_bytes = std::fs::read(&installer)
-            .map_err(|e| format!("업데이트 파일을 읽지 못했어요: {e}"))?;
-        if sha256_hex(&installer_bytes) != expected {
-            return Err(
-                "업데이트 파일 해시가 일치하지 않아 설치를 중단했어요.".into(),
-            );
-        }
-        Ok((expected, size))
-    })();
-    let (expected_hash, expected_size) = match download_result {
+/// 설치본 업데이트: setup.exe를 내려받아 검증한 뒤 무인 설치(/S)하고
+/// 설치본을 다시 실행한다. 기존 방식 그대로다.
+#[cfg(windows)]
+fn installed_update_impl(
+    app: AppHandle,
+    info: &UpdateInfo,
+    relaunch: &Path,
+) -> Result<(), String> {
+    let url = info
+        .download_url
+        .clone()
+        .ok_or("업데이트 설치 파일을 찾지 못했어요.")?;
+    validate_download_url(&url)?;
+    let sums_url = info
+        .sha256sums_url
+        .clone()
+        .ok_or("업데이트 검증 파일(SHA256SUMS.txt)이 없어 설치를 중단했어요.")?;
+    validate_sha256sums_url(&sums_url)?;
+    let setup_file_name = info
+        .setup_file_name
+        .clone()
+        .filter(|name| is_setup_asset_name(name))
+        .ok_or("업데이트 설치 파일 이름을 확인하지 못했어요.")?;
+
+    let dir = create_update_temp_dir()?;
+    let (installer, expected_hash, expected_size) = match download_verified_update_asset(
+        &dir,
+        &sums_url,
+        &url,
+        &setup_file_name,
+        info.setup_size,
+    ) {
         Ok(v) => v,
         Err(e) => {
-            // 검증되지 않은 설치 파일이 남지 않게 임시 폴더를 지운다.
             let _ = std::fs::remove_dir_all(&dir);
             return Err(e);
         }
     };
 
     // 앱이 종료된 뒤 무인 설치(/S)를 실행하고, 종료 코드가 0/3010일 때만
-    // 앱을 다시 켜는 헬퍼를 띄운다. 경로는 스크립트 문자열에 끼워 넣지
-    // 않고 환경변수로만 넘긴다(스크립트 주입 차단). 헬퍼는 실행 직전에
-    // 설치 파일 크기/해시를 다시 검증하고, 성공하면 임시 폴더와 지난
-    // 실패 포인터를 정리하며, 실패하면 로그만 남기고 포인터를 기록한다
+    // 앱을 다시 켜는 헬퍼를 띄운다. 헬퍼는 실행 직전에 설치 파일
+    // 크기/해시를 다시 검증하고, 성공하면 임시 폴더와 지난 실패 포인터를
+    // 정리하며, 실패하면 로그만 남기고 포인터를 기록한다
     // (다음 업데이트 확인 때 failure_notice로 고지).
     let log_path = dir.join("update-failure.log");
     let log_pointer = std::env::temp_dir().join("dohwa-cleaner-update-last-failure.txt");
-    let relaunch = relaunch_target()
-        .map(|target| target.to_string_lossy().to_string())
-        .unwrap_or_default();
     let script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; \
          $installer = $env:DOHWA_UPDATE_INSTALLER; $logPath = $env:DOHWA_UPDATE_LOG; \
          $pointerPath = $env:DOHWA_UPDATE_POINTER; $relaunch = $env:DOHWA_UPDATE_RELAUNCH; \
@@ -1934,68 +2113,220 @@ fn download_and_install_update_impl(app: AppHandle) -> Result<(), String> {
         let _ = std::fs::remove_dir_all(&dir);
         return Err(format!("업데이트 준비 실패: {e}"));
     }
-    // 헬퍼 실행 직전 재검증: 폴더/설치 파일/스크립트가 링크로 바뀌지
-    // 않았고, 설치 파일이 여전히 이 폴더 안이며 해시가 같은지 확인한다.
-    let revalidate = (|| -> Result<(), String> {
-        for path in [&dir, &installer, &script_path] {
-            let meta = std::fs::symlink_metadata(path)
-                .map_err(|e| format!("업데이트 파일 확인 실패: {e}"))?;
-            if meta.file_type().is_symlink() {
-                return Err("업데이트 파일이 링크로 바뀌어 설치를 중단했어요.".into());
-            }
-        }
-        let installer_parent = installer
-            .parent()
-            .ok_or_else(|| "업데이트 파일 위치를 확인할 수 없어요.".to_string())?;
-        if normalize_path_for_compare(installer_parent) != normalize_path_for_compare(&dir)
-            || !is_setup_asset_name(&setup_file_name)
-        {
-            return Err("업데이트 파일 위치가 올바르지 않아 설치를 중단했어요.".into());
-        }
-        let bytes = std::fs::read(&installer)
-            .map_err(|e| format!("업데이트 파일을 읽지 못했어요: {e}"))?;
-        if bytes.len() as u64 != expected_size || sha256_hex(&bytes) != expected_hash {
-            return Err(
-                "업데이트 파일이 검증 뒤 바뀌어 설치를 중단했어요.".into(),
-            );
-        }
-        Ok(())
-    })();
-    if let Err(e) = revalidate {
+    if let Err(e) =
+        revalidate_update_asset(&dir, &installer, &script_path, &expected_hash, expected_size)
+    {
         let _ = std::fs::remove_dir_all(&dir);
         return Err(e);
     }
-    let spawn_result = {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::process::Command::new(powershell_exe())
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-WindowStyle",
-                "Hidden",
-                "-File",
-            ])
-            .arg(&script_path)
-            .env("DOHWA_UPDATE_INSTALLER", &installer)
-            .env("DOHWA_UPDATE_LOG", &log_path)
-            .env("DOHWA_UPDATE_POINTER", &log_pointer)
-            .env("DOHWA_UPDATE_RELAUNCH", &relaunch)
-            .env("DOHWA_UPDATE_SHA256", &expected_hash)
-            .env("DOHWA_UPDATE_SIZE", expected_size.to_string())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-    };
-    if let Err(e) = spawn_result {
+    let envs: Vec<(&str, String)> = vec![
+        ("DOHWA_UPDATE_INSTALLER", installer.to_string_lossy().to_string()),
+        ("DOHWA_UPDATE_LOG", log_path.to_string_lossy().to_string()),
+        (
+            "DOHWA_UPDATE_POINTER",
+            log_pointer.to_string_lossy().to_string(),
+        ),
+        (
+            "DOHWA_UPDATE_RELAUNCH",
+            relaunch.to_string_lossy().to_string(),
+        ),
+        ("DOHWA_UPDATE_SHA256", expected_hash),
+        ("DOHWA_UPDATE_SIZE", expected_size.to_string()),
+    ];
+    if let Err(e) = spawn_update_helper(&script_path, &envs) {
         let _ = std::fs::remove_dir_all(&dir);
-        return Err(format!("업데이트 설치 시작 실패: {e}"));
+        return Err(e);
     }
 
     // 설치 프로그램이 파일을 덮어쓸 수 있게 앱을 종료한다.
     app.exit(0);
     Ok(())
+}
+
+/// 포터블 업데이트: 포터블 exe를 내려받아 검증한 뒤, 앱 종료를 기다리는
+/// 헬퍼가 현재 exe를 백업으로 옮기고 새 exe로 교체한 뒤 다시 실행한다.
+/// 설치 버전으로 전환되지 않는다. 교체 실패 시 백업을 복원하고 옛 exe를
+/// 다시 실행하며, failure_notice용 로그를 남긴다.
+#[cfg(windows)]
+fn portable_update_impl(
+    app: AppHandle,
+    info: &UpdateInfo,
+    current_exe: &Path,
+) -> Result<(), String> {
+    let url = info
+        .portable_url
+        .clone()
+        .ok_or("업데이트 포터블 파일을 찾지 못했어요. 릴리스 페이지에서 직접 받아주세요.")?;
+    validate_portable_url(&url)?;
+    let sums_url = info
+        .sha256sums_url
+        .clone()
+        .ok_or("업데이트 검증 파일(SHA256SUMS.txt)이 없어 설치를 중단했어요.")?;
+    validate_sha256sums_url(&sums_url)?;
+    let portable_file_name = info
+        .portable_file_name
+        .clone()
+        .filter(|name| is_portable_asset_name(name))
+        .ok_or("업데이트 포터블 파일 이름을 확인하지 못했어요.")?;
+
+    // 현재 exe가 링크면 교체 대상이 모호하므로 수동 업데이트로 안내한다.
+    let exe_meta = std::fs::symlink_metadata(current_exe)
+        .map_err(|e| format!("현재 프로그램 위치를 확인하지 못했어요: {e}"))?;
+    if exe_meta.file_type().is_symlink() || !exe_meta.is_file() {
+        return Err(
+            "현재 프로그램이 링크로 실행 중이라 자동 업데이트를 할 수 없어요. 릴리스 페이지에서 포터블 파일을 직접 받아 교체해주세요."
+                .into(),
+        );
+    }
+    let parent = current_exe
+        .parent()
+        .ok_or("현재 프로그램 폴더를 확인하지 못했어요.")?;
+    // 쓰기 권한 없는 위치(Program Files 등)면 교체가 불가능하므로
+    // 다운로드 전에 명확히 알리고 수동 다운로드를 안내한다.
+    let probe = parent.join(format!(".dohwa-cleaner-update-probe-{}", random_token()));
+    let writable = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .map(|_| {
+            let _ = std::fs::remove_file(&probe);
+        })
+        .is_ok();
+    if !writable {
+        return Err(format!(
+            "지금 위치({})에는 쓰기 권한이 없어 자동 업데이트를 할 수 없어요. 릴리스 페이지에서 포터블 파일을 직접 받아 교체하거나, 쓰기 가능한 폴더로 옮긴 뒤 다시 시도해주세요.",
+            parent.display()
+        ));
+    }
+
+    let dir = create_update_temp_dir()?;
+    let (new_exe, expected_hash, expected_size) = match download_verified_update_asset(
+        &dir,
+        &sums_url,
+        &url,
+        &portable_file_name,
+        info.portable_size,
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+    };
+
+    // 백업은 현재 exe와 같은 폴더에 난수 이름으로 둔다(같은 볼륨이라
+    // 이동이 빠르고, 교체 실패 시 복원이 단순하다).
+    let backup = parent.join(format!(
+        ".dohwa-cleaner-update-backup-{}.exe",
+        random_token()
+    ));
+    let log_path = dir.join("update-failure.log");
+    let log_pointer = std::env::temp_dir().join("dohwa-cleaner-update-last-failure.txt");
+    // 헬퍼: 앱 프로세스 종료 대기(최대 120초) → 새 exe 재검증 →
+    // 현재 exe를 백업으로 이동 → 새 exe를 현재 위치로 이동 →
+    // 새 exe 실행. 어느 단계든 실패하면 백업을 복원하고 옛 exe를
+    // 다시 실행한 뒤 failure_notice 로그를 남긴다.
+    // 경로는 전부 환경변수로만 넘긴다(공백/한글 경로와 주입 모두 안전).
+    let script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; \
+         $newExe = $env:DOHWA_UPDATE_NEW_EXE; $target = $env:DOHWA_UPDATE_TARGET; \
+         $backup = $env:DOHWA_UPDATE_BACKUP; $logPath = $env:DOHWA_UPDATE_LOG; \
+         $pointerPath = $env:DOHWA_UPDATE_POINTER; $appPid = [int]$env:DOHWA_UPDATE_PID; \
+         $expectedHash = $env:DOHWA_UPDATE_SHA256; $expectedSize = [int64]$env:DOHWA_UPDATE_SIZE; \
+         $dir = Split-Path -Parent $newExe; $movedToBackup = $false; $replaced = $false; \
+         function Write-Failure($message) { \
+           try { \"$(Get-Date -Format o) $message\" | Out-File -LiteralPath $logPath -Encoding utf8; \
+                 $logPath | Out-File -LiteralPath $pointerPath -Encoding utf8 } catch {} \
+         }; \
+         function Cleanup-Temp { \
+           try { Remove-Item -LiteralPath $newExe -Force -ErrorAction SilentlyContinue; \
+                 Remove-Item -LiteralPath (Join-Path $dir 'SHA256SUMS.txt') -Force -ErrorAction SilentlyContinue; \
+                 Remove-Item -LiteralPath (Join-Path $dir 'update-helper.ps1') -Force -ErrorAction SilentlyContinue } catch {} \
+         }; \
+         try { \
+           $deadline = (Get-Date).AddSeconds(120); \
+           while ((Get-Date) -lt $deadline) { \
+             $proc = Get-Process -Id $appPid -ErrorAction SilentlyContinue; \
+             if (-not $proc) { break }; \
+             Start-Sleep -Milliseconds 300 \
+           }; \
+           if (Get-Process -Id $appPid -ErrorAction SilentlyContinue) { throw 'app did not exit in time' }; \
+           Start-Sleep -Milliseconds 500; \
+           $item = Get-Item -LiteralPath $newExe -ErrorAction Stop; \
+           if ($item.Length -ne $expectedSize) { throw \"portable size mismatch: $($item.Length) != $expectedSize\" }; \
+           $hash = (Get-FileHash -LiteralPath $newExe -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant(); \
+           if ($hash -ne $expectedHash.ToLowerInvariant()) { throw 'portable hash mismatch before replace' }; \
+           Move-Item -LiteralPath $target -Destination $backup -ErrorAction Stop; \
+           $movedToBackup = $true; \
+           Move-Item -LiteralPath $newExe -Destination $target -ErrorAction Stop; \
+           $replaced = $true; \
+           try { Remove-Item -LiteralPath $pointerPath -Force -ErrorAction SilentlyContinue } catch {}; \
+           Start-Process -FilePath $target -ErrorAction Stop; \
+           try { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue } catch {}; \
+           try { if ((Split-Path -Leaf $dir) -like 'dohwa-cleaner-update-*') { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue } } catch {} \
+         } catch { \
+           Write-Failure \"portable update failed: $_\"; \
+           try { \
+             if ($replaced -and (Test-Path -LiteralPath $backup)) { \
+               Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue; \
+               Move-Item -LiteralPath $backup -Destination $target -ErrorAction SilentlyContinue \
+             } elseif ($movedToBackup -and (Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath $target)) { \
+               Move-Item -LiteralPath $backup -Destination $target -ErrorAction SilentlyContinue \
+             } \
+           } catch {}; \
+           Cleanup-Temp; \
+           try { if (Test-Path -LiteralPath $target) { Start-Process -FilePath $target } } catch {} \
+         }";
+    let script_path = dir.join("update-helper.ps1");
+    if let Err(e) = atomic_write(&script_path, script.as_bytes()) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(format!("업데이트 준비 실패: {e}"));
+    }
+    if let Err(e) =
+        revalidate_update_asset(&dir, &new_exe, &script_path, &expected_hash, expected_size)
+    {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e);
+    }
+    let envs: Vec<(&str, String)> = vec![
+        ("DOHWA_UPDATE_NEW_EXE", new_exe.to_string_lossy().to_string()),
+        (
+            "DOHWA_UPDATE_TARGET",
+            current_exe.to_string_lossy().to_string(),
+        ),
+        ("DOHWA_UPDATE_BACKUP", backup.to_string_lossy().to_string()),
+        ("DOHWA_UPDATE_LOG", log_path.to_string_lossy().to_string()),
+        (
+            "DOHWA_UPDATE_POINTER",
+            log_pointer.to_string_lossy().to_string(),
+        ),
+        ("DOHWA_UPDATE_PID", std::process::id().to_string()),
+        ("DOHWA_UPDATE_SHA256", expected_hash),
+        ("DOHWA_UPDATE_SIZE", expected_size.to_string()),
+    ];
+    if let Err(e) = spawn_update_helper(&script_path, &envs) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e);
+    }
+
+    // 헬퍼가 현재 exe를 교체할 수 있게 앱을 종료한다.
+    app.exit(0);
+    Ok(())
+}
+
+/// 최신 빌드를 내려받아 SHA256SUMS.txt 해시와 대조한 뒤 업데이트를
+/// 시작하고 앱을 종료한다. 설치본은 무인 설치, 포터블은 자기 교체로
+/// 진행하며 끝나면 헬퍼가 앱을 다시 실행한다.
+#[cfg(windows)]
+fn download_and_install_update_impl(app: AppHandle) -> Result<(), String> {
+    // 프론트 값을 믿지 않고 GitHub API에서 최신 릴리스를 다시 조회한다.
+    let info = fetch_update_info()?;
+    if !info.update_available {
+        return Err("이미 최신 버전이에요.".into());
+    }
+    match current_run_mode() {
+        RunMode::Installed(relaunch) => installed_update_impl(app, &info, &relaunch),
+        RunMode::Portable(current_exe) => portable_update_impl(app, &info, &current_exe),
+    }
 }
 
 #[cfg(not(windows))]
